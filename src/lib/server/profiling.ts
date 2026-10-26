@@ -17,6 +17,18 @@ function profileCount(group: ProfileGroup): number {
   return group.count ?? 1;
 }
 
+/** Rounds a reporting snapshot without changing full-precision accumulated measurements. */
+function roundedProfileValue(value: ProfileValue): ProfileValue {
+  if (typeof value === "number") return Math.round(value * 100) / 100;
+  return {
+    ...value,
+    totalMS: Math.round(value.totalMS * 100) / 100,
+    sections: Object.fromEntries(
+      Object.entries(value.sections).map(([name, section]) => [name, roundedProfileValue(section)]),
+    ),
+  };
+}
+
 export type RequestProfiler = {
   start(section: string): void;
   end(section: string): void;
@@ -74,7 +86,7 @@ export function createRequestProfiler(
       }),
     );
     return {
-      totalMS: Math.round((leftGroup.totalMS + rightGroup.totalMS) * 100) / 100,
+      totalMS: leftGroup.totalMS + rightGroup.totalMS,
       sections,
       count: leftGroup.count + rightGroup.count,
     };
@@ -99,7 +111,7 @@ export function createRequestProfiler(
       if (!enabled) return;
       const activeSection = activeSections.pop();
       if (!activeSection || activeSection.name !== section) return;
-      const totalMS = Math.round((performance.now() - activeSection.startedAt) * 100) / 100;
+      const totalMS = performance.now() - activeSection.startedAt;
       const parentSections = activeSections.at(-1)?.sections ?? rootSections;
       recordSection(parentSections, section, finishSection(activeSection, totalMS));
     },
@@ -112,7 +124,7 @@ export function createRequestProfiler(
       finally {
         const activeSection = activeSections.pop();
         if (activeSection && activeSection.name === section) {
-          const totalMS = Math.round((performance.now() - activeSection.startedAt) * 100) / 100;
+          const totalMS = performance.now() - activeSection.startedAt;
           const parentSections = activeSections.at(-1)?.sections ?? rootSections;
           recordSection(parentSections, section, finishSection(activeSection, totalMS));
         }
@@ -127,7 +139,7 @@ export function createRequestProfiler(
       finally {
         const activeSection = activeSections.pop();
         if (activeSection && activeSection.name === section) {
-          const totalMS = Math.round((performance.now() - activeSection.startedAt) * 100) / 100;
+          const totalMS = performance.now() - activeSection.startedAt;
           const parentSections = activeSections.at(-1)?.sections ?? rootSections;
           recordSection(parentSections, section, finishSection(activeSection, totalMS));
         }
@@ -138,7 +150,9 @@ export function createRequestProfiler(
       const profile = {
         ...details,
         totalMS: Math.round((performance.now() - startedAt) * 100) / 100,
-        sections: Object.fromEntries(rootSections),
+        sections: Object.fromEntries(
+          [...rootSections].map(([name, value]) => [name, roundedProfileValue(value)]),
+        ),
       };
       console.info(`[${label} profile]`, JSON.stringify(profile, null, 2));
       return {

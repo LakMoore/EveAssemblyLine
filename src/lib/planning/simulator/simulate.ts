@@ -587,7 +587,7 @@ export async function simulateIndustry(
   const inventory = await measureAsyncProfiled(
     profiler,
     "normalize-inventory",
-    () => normalizeSimulatorInventory(request, context),
+    () => normalizeSimulatorInventory(request, context, profiler),
   );
   const sourceLots: SimulationSourceLot[] = [
     ...inventory.itemLots,

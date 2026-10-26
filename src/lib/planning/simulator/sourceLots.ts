@@ -1,4 +1,5 @@
 import { getStockRootLocationId } from "@/lib/planning/stockPolicies";
+import type { RequestProfiler } from "@/lib/server/profiling";
 import type { PlanStockItem, StockOwnerType, IndustryJobStatus } from "@/lib/planning/types";
 import type { SimulationContext } from "./context";
 import type { SimulationSourceLot } from "./ledger";
@@ -89,15 +90,29 @@ function isAvailableIndustryOutput(item: NormalizedSimulationAsset): boolean {
   return item.industryOutput?.state !== "excluded";
 }
 
+/** Eligibility depends on both immutable SDE indexes, which may be replaced on reload. */
+const eligibleReprocessingTypesByIndex = new WeakMap<
+  SimulationContext["compressibleTypes"],
+  WeakMap<SimulationContext["typeMaterials"], ReadonlySet<number>>
+>();
+
 /** Returns the only type IDs the simulator may ever select for reprocessing. */
 export function getEligibleReprocessingTypeIds(
   context: Pick<SimulationContext, "compressibleTypes" | "typeMaterials">,
 ): ReadonlySet<number> {
+  let byMaterials = eligibleReprocessingTypesByIndex.get(context.compressibleTypes);
+  const existing = byMaterials?.get(context.typeMaterials);
+  if (existing) return existing;
   const eligible = new Set<number>([15331, 30497]);
   for (const [rawTypeId, compressedTypeId] of context.compressibleTypes) {
     eligible.add(compressedTypeId);
     if (context.typeMaterials.has(rawTypeId)) eligible.add(rawTypeId);
   }
+  if (!byMaterials) {
+    byMaterials = new WeakMap();
+    eligibleReprocessingTypesByIndex.set(context.compressibleTypes, byMaterials);
+  }
+  byMaterials.set(context.typeMaterials, eligible);
   return eligible;
 }
 
@@ -265,7 +280,9 @@ function normalizeCategorizedAssets(
 export function normalizeSimulatorInventory(
   request: SimulationRequestV1,
   context: SimulationContext,
+  profiler?: RequestProfiler,
 ): SimulatorInventory {
+  profiler?.start("normalize-assets");
   const assets = request.assets ?? [];
   const stock: NormalizedSimulationAsset[] = (
     Array.isArray(assets)
@@ -275,22 +292,27 @@ export function normalizeSimulatorInventory(
           category: assetCategory(item, context),
         }))
       : normalizeCategorizedAssets(assets, context)
-  )
-    .slice()
-    .sort(
-      (left, right) =>
-        left.typeId - right.typeId
-        || (getStockRootLocationId(left) ?? Number.MAX_SAFE_INTEGER)
-          - (getStockRootLocationId(right) ?? Number.MAX_SAFE_INTEGER)
-        || (left.ownerType ?? "").localeCompare(right.ownerType ?? "")
-        || (left.ownerId ?? 0) - (right.ownerId ?? 0)
-        || left.quantity - right.quantity
-        || JSON.stringify(left).localeCompare(JSON.stringify(right)),
-    );
+  ).slice();
+  profiler?.end("normalize-assets");
+  profiler?.start("sort-assets");
+  stock.sort(
+    (left, right) =>
+      left.typeId - right.typeId
+      || (getStockRootLocationId(left) ?? Number.MAX_SAFE_INTEGER)
+        - (getStockRootLocationId(right) ?? Number.MAX_SAFE_INTEGER)
+      || (left.ownerType ?? "").localeCompare(right.ownerType ?? "")
+      || (left.ownerId ?? 0) - (right.ownerId ?? 0)
+      || left.quantity - right.quantity
+      || JSON.stringify(left).localeCompare(JSON.stringify(right)),
+  );
+  profiler?.end("sort-assets");
+  profiler?.start("resolve-reprocessing-eligibility");
   const eligibleTypeIds = getEligibleReprocessingTypeIds(context);
+  profiler?.end("resolve-reprocessing-eligibility");
   const itemLots: SimulationItemLot[] = [];
   const blueprintLots: SimulatorBlueprintLot[] = [];
 
+  profiler?.start("create-source-lots");
   for (const [stockIndex, item] of stock.entries()) {
     const industryJobId = item.industryOutput?.sourceJobId ?? item.jobId;
     if (
@@ -405,6 +427,7 @@ export function normalizeSimulatorInventory(
       eligibleForReprocessing: eligibleTypeIds.has(item.typeId),
     });
   }
+  profiler?.end("create-source-lots");
 
   return Object.freeze({
     itemLots: Object.freeze(itemLots),

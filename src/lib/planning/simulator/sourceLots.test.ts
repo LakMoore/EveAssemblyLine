@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SimulationContext } from "./context";
-import { normalizeSimulatorInventory } from "./sourceLots";
+import {
+  getEligibleReprocessingTypeIds,
+  isSimulatorReprocessingType,
+  normalizeSimulatorInventory,
+} from "./sourceLots";
 import type { SimulationRequestV1 } from "./types";
 
 const context = {
@@ -79,6 +83,53 @@ function request(): SimulationRequestV1 {
     },
   };
 }
+
+void test("reuses reprocessing eligibility only for the same pair of SDE indexes", () => {
+  const compressibleTypes = new Map([
+    [10, 20],
+    [11, 21],
+  ]);
+  const typeMaterials = new Map([
+    [
+      10,
+      {
+        _key: 10,
+        materials: [{ materialTypeID: 34, quantity: 100 }],
+      },
+    ],
+  ]);
+  const indexes = { compressibleTypes, typeMaterials };
+  const eligible = getEligibleReprocessingTypeIds(indexes);
+
+  assert.deepEqual(eligible, new Set([15331, 30497, 20, 10, 21]));
+  assert.equal(getEligibleReprocessingTypeIds({ ...indexes }), eligible);
+  assert.equal(isSimulatorReprocessingType(indexes, 10), true);
+  assert.equal(isSimulatorReprocessingType(indexes, 11), false);
+
+  const otherMaterials = new Map([
+    [
+      11,
+      {
+        _key: 11,
+        materials: [{ materialTypeID: 35, quantity: 100 }],
+      },
+    ],
+  ]);
+  const afterMaterialsReload = getEligibleReprocessingTypeIds({
+    ...indexes,
+    typeMaterials: otherMaterials,
+  });
+  assert.deepEqual(afterMaterialsReload, new Set([15331, 30497, 20, 21, 11]));
+  assert.notEqual(afterMaterialsReload, eligible);
+
+  const afterCompressionReload = getEligibleReprocessingTypeIds({
+    ...indexes,
+    compressibleTypes: new Map([[12, 22]]),
+  });
+  assert.deepEqual(afterCompressionReload, new Set([15331, 30497, 22]));
+  assert.notEqual(afterCompressionReload, eligible);
+  assert.equal(getEligibleReprocessingTypeIds(indexes), eligible);
+});
 
 void test("normalizes ordinary assets and finite blueprint runs", () => {
   const inventory = normalizeSimulatorInventory(request(), context);

@@ -1012,6 +1012,62 @@ void test("indexes blueprint types once instead of scanning unrelated lots for e
   assert.equal(unrelatedTypeReads, 0);
 });
 
+void test("reuses blueprint route ordering but observes live preview and claimed destinations", () => {
+  let eligibilityReads = 0;
+  const allocator = new SimulationAllocator(
+    {
+      ...inventory,
+      blueprintLots: [
+        {
+          ...inventory.blueprintLots[0],
+          get inUse(): boolean {
+            eligibilityReads += 1;
+            return false;
+          },
+        },
+      ],
+    },
+    [],
+  );
+
+  assert.deepEqual(
+    allocator.previewManufacturingBlueprints(100, 0, 40, () => 2),
+    [],
+  );
+  assert.deepEqual(
+    allocator.previewManufacturingBlueprints(100, 1, 30, () => 2),
+    [{ runs: 1, materialEfficiency: 10 }],
+  );
+  eligibilityReads = 0;
+  assert.deepEqual(
+    allocator.previewManufacturingBlueprints(100, 4, 30, () => 2),
+    [
+      { runs: 2, materialEfficiency: 10 },
+      { runs: 2, materialEfficiency: 10 },
+    ],
+  );
+  assert.deepEqual(
+    allocator.previewManufacturingBlueprints(100, 1, 30, () => 2),
+    [],
+  );
+  assert.equal(eligibilityReads, 0);
+  assert.deepEqual(
+    allocator.previewManufacturingBlueprints(100, 1, 40, () => 2),
+    [],
+  );
+
+  const claims = allocator.claimManufacturingBlueprints(100, 3, 40, account, "build", () => 2);
+  assert.deepEqual(
+    claims.map(({ runs }) => runs),
+    [2, 1],
+  );
+  assert.deepEqual(
+    allocator.claimManufacturingBlueprints(100, 1, 30, account, "elsewhere", () => 2),
+    [],
+  );
+  assert.equal(allocator.remainingBlueprintRuns("bpc"), 2);
+});
+
 void test("does not split one physical BPC across different facilities", () => {
   const preview = new SimulationAllocator(inventory, []);
   assert.deepEqual(

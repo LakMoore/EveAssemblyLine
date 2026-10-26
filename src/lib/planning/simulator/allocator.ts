@@ -99,6 +99,10 @@ export class SimulationAllocator {
   private readonly itemLotsByTypeId: Map<number, SimulationItemLot[]>;
   private readonly localPhysicalLotsByTypeId = new Map<number, Map<number, SimulationItemLot[]>>();
   private readonly blueprintLotsByTypeId = new Map<number, SimulatorBlueprintLot[]>();
+  private readonly manufacturingBlueprintLotsByTypeId = new Map<
+    number,
+    Map<number, readonly SimulatorBlueprintLot[]>
+  >();
   private readonly remainingItemQuantityByLotId: Map<string, number>;
   private readonly previewItemQuantityByLotId: Map<string, number>;
   private readonly previewItemCursors = new Map<number, Map<number, ItemPreviewCursor>>();
@@ -582,11 +586,13 @@ export class SimulationAllocator {
     const allocations: Array<{ lot: SimulatorBlueprintLot; runs: number }> = [];
     let remainingRuns = runs;
     while (remainingRuns > 0) {
-      const candidates = this.manufacturingBlueprintCandidates(
+      const candidates = this.orderedManufacturingBlueprintLots(
         blueprintTypeId,
         destinationLocationId,
-        destinations,
       ).flatMap((lot) => {
+        if (destinations.has(lot.lotId) && destinations.get(lot.lotId) !== destinationLocationId) {
+          return [];
+        }
         const availableRuns =
           lot.kind === "bpo"
             ? remainingRuns
@@ -632,17 +638,19 @@ export class SimulationAllocator {
     return allocations;
   }
 
-  private manufacturingBlueprintCandidates(
+  /** Caches immutable route eligibility and priority, not runs or destination bindings. */
+  private orderedManufacturingBlueprintLots(
     blueprintTypeId: number,
     destinationLocationId: number,
-    destinations: ReadonlyMap<string, number> = this.blueprintDestinationByLotId,
-  ): SimulatorBlueprintLot[] {
-    return (this.blueprintLotsByTypeId.get(blueprintTypeId) ?? [])
+  ): readonly SimulatorBlueprintLot[] {
+    let lotsByLocation = this.manufacturingBlueprintLotsByTypeId.get(blueprintTypeId);
+    const existing = lotsByLocation?.get(destinationLocationId);
+    if (existing) return existing;
+    const lots = (this.blueprintLotsByTypeId.get(blueprintTypeId) ?? [])
       .filter(
         (lot) =>
           lot.kind !== "formula"
           && !lot.inUse
-          && (!destinations.has(lot.lotId) || destinations.get(lot.lotId) === destinationLocationId)
           && (
             lot.locationId === destinationLocationId
             || !this.isExcluded(lot, destinationLocationId)
@@ -659,6 +667,12 @@ export class SimulationAllocator {
           || left.lotId.localeCompare(right.lotId)
         );
       });
+    if (!lotsByLocation) {
+      lotsByLocation = new Map();
+      this.manufacturingBlueprintLotsByTypeId.set(blueprintTypeId, lotsByLocation);
+    }
+    lotsByLocation.set(destinationLocationId, lots);
+    return lots;
   }
 
   /** Returns usable BPC runs for invention up to the requested maximum. */
