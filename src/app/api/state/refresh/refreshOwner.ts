@@ -4,11 +4,16 @@ import { getSessionCharacterIds, getSessionFromRequest } from "@/lib/auth/sessio
 import {
   findCorporationDirector,
   getCharacter,
+  getCollection,
   getCollectionFacilities,
   getCollectionCorporationSettings,
 } from "@/lib/auth/tokensStore";
 import { getCorporationSourcePolicies } from "@/lib/esi/cache";
-import { RefreshCoordinator, type RefreshUnit } from "@/lib/esi/refreshOrchestration";
+import {
+  RefreshBatchCache,
+  RefreshCoordinator,
+  type RefreshUnit,
+} from "@/lib/esi/refreshOrchestration";
 import {
   copyRefreshCache,
   createRefreshProfiler,
@@ -23,10 +28,12 @@ import type { FacilityMaterialContext } from "@/lib/planning/facilities";
 import { calculateFacilities } from "@/lib/planning/facilitiesServer";
 import { isSdeLanguage } from "@/lib/reference/languages";
 import { loadProductionGroupReferences } from "@/lib/reference/productionGroupsServer";
+import { withStorageReadCache } from "@/lib/storageReadCache";
 
 const refreshIdSchema = z.coerce.number().int().positive();
 const refreshRequestSchema = z
   .object({
+    refreshBatchId: z.uuid().optional(),
     eTags: z
       .object({
         assets: z.string().min(1).optional(),
@@ -51,10 +58,37 @@ const responseOptions = {
 
 const runtime = globalThis as typeof globalThis & {
   __assemblyLineRefreshCoordinator?: RefreshCoordinator;
+  __assemblyLineRefreshFacilities?: RefreshBatchCache<FacilityMaterialContext>;
 };
 const refreshCoordinator =
   runtime.__assemblyLineRefreshCoordinator
   ?? (runtime.__assemblyLineRefreshCoordinator = new RefreshCoordinator());
+const refreshFacilities =
+  runtime.__assemblyLineRefreshFacilities
+  ?? (runtime.__assemblyLineRefreshFacilities = new RefreshBatchCache<FacilityMaterialContext>());
+
+/** Reuses facility bonuses only within an authorized session, settings version, and refresh batch. */
+async function getRefreshMaterialContext(
+  request: Request,
+  session: NonNullable<Awaited<ReturnType<typeof getSessionFromRequest>>>,
+  refreshBatchId?: string,
+): Promise<FacilityMaterialContext> {
+  const collection = await getCollection(session.collectionId);
+  if (!collection) throw new Error("Session collection is unavailable.");
+  const settings = await getCollectionFacilities(collection.collectionId);
+  const requestedLanguage = new URL(request.url).searchParams.get("language");
+  const language = isSdeLanguage(requestedLanguage) ? requestedLanguage : "en";
+  const calculate = async () => {
+    const [facilitiesResponse, productionGroups] = await Promise.all([
+      calculateFacilities(request, settings),
+      loadProductionGroupReferences(language),
+    ]);
+    return { facilities: facilitiesResponse.facilities, productionGroups };
+  };
+  if (!refreshBatchId) return calculate();
+  const key = JSON.stringify([session.sessionId, refreshBatchId, language, collection]);
+  return refreshFacilities.run(key, calculate);
+}
 
 function json(body: unknown, status = 200) {
   return NextResponse.json(body, { ...responseOptions, status });
@@ -96,7 +130,9 @@ export async function handleRefreshRequest(
 ) {
   const profiler = createRefreshProfiler(kind, rawId);
   try {
-    return await handleRefreshRequestInternal(request, kind, rawId, profiler);
+    return await withStorageReadCache(() =>
+      handleRefreshRequestInternal(request, kind, rawId, profiler),
+    );
   }
   finally {
     profiler.finish();
@@ -128,12 +164,14 @@ async function handleRefreshRequestInternal(
   if (!parsedId.success) return json({ error: "Invalid refresh request." }, 400);
 
   const ownerId = parsedId.data;
+  let refreshBatchId: string | undefined;
   let previousETags: Parameters<typeof getOwnerSnapshot>[3] = {};
   try {
     const body: unknown = await request.json();
     const parsedBody = refreshRequestSchema.safeParse(body);
     if (!parsedBody.success) return json({ error: "Invalid refresh request." }, 400);
     previousETags = parsedBody.data.eTags;
+    refreshBatchId = parsedBody.data.refreshBatchId;
   }
   catch {
     return json({ error: "Invalid refresh request." }, 400);
@@ -233,13 +271,7 @@ async function handleRefreshRequestInternal(
   if (session.collectionId) {
     profiler.start("facilities");
     try {
-      const requestedLanguage = new URL(request.url).searchParams.get("language");
-      const language = isSdeLanguage(requestedLanguage) ? requestedLanguage : "en";
-      const [facilitiesResponse, productionGroups] = await Promise.all([
-        calculateFacilities(request, await getCollectionFacilities(session.collectionId)),
-        loadProductionGroupReferences(language),
-      ]);
-      materialContext = { facilities: facilitiesResponse.facilities, productionGroups };
+      materialContext = await getRefreshMaterialContext(request, session, refreshBatchId);
     }
     catch {
       // Facility bonuses are optional for reconciliation; the raw material quantity remains safe.

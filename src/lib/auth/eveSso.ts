@@ -110,7 +110,7 @@ export async function consumePendingAuth(state: string) {
   const storage = await initStorage();
   const key = `${pendingAuthPrefix}${state}`;
   const pending = await storage.getItem<PendingAuth | null>(key);
-  await storage.setItem(key, null);
+  await storage.deleteItem(key);
   if (!pending || Date.parse(pending.expiresAt) < Date.now()) return null;
   return pending;
 }

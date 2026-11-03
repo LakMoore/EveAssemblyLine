@@ -97,3 +97,36 @@ export class RefreshCoordinator {
     return pending;
   }
 }
+
+/** Retains shared, non-token refresh calculations within a bounded refresh batch window. */
+export class RefreshBatchCache<T> {
+  private readonly entries = new Map<string, { expiresAt: number; request: Promise<T> }>();
+
+  /** Sets the lifetime and maximum number of independently authorized batches retained. */
+  constructor(
+    private readonly lifetimeMs = 300_000,
+    private readonly maximumEntries = 100,
+  ) {}
+
+  /** Shares sequential and concurrent calculations; failed work can always be retried. */
+  run(key: string, work: () => Promise<T>, now = Date.now()): Promise<T> {
+    for (const [entryKey, entry] of this.entries) {
+      if (entry.expiresAt <= now) this.entries.delete(entryKey);
+    }
+    const existing = this.entries.get(key);
+    if (existing) return existing.request;
+    while (this.entries.size >= this.maximumEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+    const request = Promise.resolve()
+      .then(work)
+      .catch((error: unknown) => {
+        if (this.entries.get(key)?.request === request) this.entries.delete(key);
+        throw error;
+      });
+    this.entries.set(key, { expiresAt: now + this.lifetimeMs, request });
+    return request;
+  }
+}

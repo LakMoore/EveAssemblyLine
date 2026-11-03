@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { initStorage, type StorageTransaction } from "../storage";
+import { initStorage, type Storage } from "../storage";
 import {
   mergeFacilitySettings,
   normalizeFacilitySettings,
@@ -209,13 +209,6 @@ export function mergeCorporationSettings(
   return [...merged.values()];
 }
 
-async function getCharactersInTransaction(transaction: StorageTransaction) {
-  const characterEntries = await transaction.getItemsByPrefix(characterRecordKeyPrefix);
-  return characterEntries
-    .map((entry) => normalizeCharacter(entry.value))
-    .filter((record): record is CharacterTokenRecord => record !== null);
-}
-
 /** Loads every current keyed character record and its separately stored token, when present. */
 export async function getAllCharacters(): Promise<CharacterTokenRecord[]> {
   const storage = await initStorage();
@@ -273,21 +266,77 @@ export function selectCorporationDirector(
   );
 }
 
-/** Finds the deterministic durable Director used for a corporation refresh. */
+/** Injectable storage and consent policy used to verify scoped Director selection. */
+type DirectorLookupOptions = {
+  storage?: Pick<Storage, "getItem" | "getItemsByField">;
+  optInEnabled?: boolean;
+};
+
+/** Loads current tokens for a candidate without rereading its character document. */
+async function loadDirectorToken(
+  storage: Pick<Storage, "getItem">,
+  character: CharacterTokenRecord,
+): Promise<CharacterTokenRecord> {
+  const token = await storage.getItem<unknown>(characterTokenKey(character.characterId));
+  return withTokenSet(character, normalizeTokenSet(token));
+}
+
+/** Finds a Director using only corporation-scoped records and relevant token overrides. */
 export async function findCorporationDirector(
   corporationId: number,
   requesterCharacterId?: number,
+  options: DirectorLookupOptions = {},
 ): Promise<CharacterTokenRecord | null> {
-  const characters = await getAllCharacters();
-  return selectCorporationDirector(characters, corporationId, requesterCharacterId);
+  const storage = options.storage ?? (await initStorage());
+  const optInEnabled = options.optInEnabled ?? isCorpRefreshOptInEnabled();
+  if (requesterCharacterId !== undefined) {
+    const requester = normalizeCharacter(
+      await storage.getItem<unknown>(characterRecordKey(requesterCharacterId)),
+    );
+    if (requester?.corporationId === corporationId && requester.hasDirectorRole === true) {
+      const current = await loadDirectorToken(storage, requester);
+      return selectCorporationDirector(
+        [current],
+        corporationId,
+        requesterCharacterId,
+        optInEnabled,
+      );
+    }
+  }
+  const entries = await storage.getItemsByField("corporationId", corporationId);
+  const candidates = entries
+    .filter((entry) => entry.key.startsWith(characterRecordKeyPrefix))
+    .map((entry) => normalizeCharacter(entry.value))
+    .filter(
+      (record): record is CharacterTokenRecord =>
+        record !== null
+        && record.corporationId === corporationId
+        && record.hasDirectorRole === true
+        && (!optInEnabled || record.allowCorpRefreshOptIn === true),
+    )
+    .sort((left, right) => left.characterId - right.characterId);
+  for (const candidate of candidates) {
+    const current = await loadDirectorToken(storage, candidate);
+    const selected = selectCorporationDirector(
+      [current],
+      corporationId,
+      requesterCharacterId,
+      optInEnabled,
+    );
+    if (selected) return selected;
+  }
+  return null;
 }
 
 /** Loads one character without scanning unrelated character records. */
-export async function getCharacter(characterId: number): Promise<CharacterTokenRecord | null> {
+export async function getCharacter(
+  characterId: number,
+  options?: { fresh?: boolean },
+): Promise<CharacterTokenRecord | null> {
   const storage = await initStorage();
   const [stored, tokenValue] = await Promise.all([
-    storage.getItem<unknown>(characterRecordKey(characterId)),
-    storage.getItem<Partial<TokenSet>>(characterTokenKey(characterId)),
+    storage.getItem<unknown>(characterRecordKey(characterId), options),
+    storage.getItem<Partial<TokenSet>>(characterTokenKey(characterId), options),
   ]);
   const record = normalizeCharacter(stored);
   if (!record) return null;
@@ -392,59 +441,16 @@ export async function saveSessions(records: SessionRecord[]) {
   await (await initStorage()).setItem("sessions", records);
 }
 
-/** Rebuilds the current collection list from stored records and character membership. */
-function normalizeCollections(
-  stored: CharacterCollectionRecord[] | undefined,
-  characters: CharacterTokenRecord[],
-): CharacterCollectionRecord[] {
-  const collections = stored ?? [];
-  for (const collection of collections) {
-    collection.corporationSettings = normalizeCorporationSettings(collection.corporationSettings);
-  }
-  const collectionById = new Map(
-    collections.map((collection) => [collection.collectionId, collection]),
-  );
-  // A character belongs to exactly one collection, so its own record is the authority. This drops
-  // members left behind in a stale collection record after a merge or a character removal.
-  const collectionIdByCharacterId = new Map(
-    characters.map((character) => [character.characterId, character.collectionId]),
-  );
-  for (const collection of collectionById.values()) {
-    collection.characterIds = collection.characterIds.filter(
-      (characterId) => collectionIdByCharacterId.get(characterId) === collection.collectionId,
-    );
-  }
-  const now = new Date().toISOString();
-  for (const character of characters) {
-    if (!character.collectionId) continue;
-    let collection = collectionById.get(character.collectionId);
-    if (!collection) {
-      collection = {
-        collectionId: character.collectionId,
-        characterIds: [],
-        createdAt: now,
-        lastSeenAt: now,
-      };
-      collectionById.set(collection.collectionId, collection);
-    }
-    if (!collection.characterIds.includes(character.characterId)) {
-      collection.characterIds.push(character.characterId);
-    }
-  }
-  return [...collectionById.values()];
-}
-
-export async function getCollections(): Promise<CharacterCollectionRecord[]> {
-  const storage = await initStorage();
-  const characters = await getAllCharacters();
+/** Reads migrated collection membership without scanning characters or writing during a read. */
+export async function getCollections(
+  providedStorage?: Pick<Storage, "getItem">,
+): Promise<CharacterCollectionRecord[]> {
+  const storage = providedStorage ?? (await initStorage());
   const stored = await storage.getItem<CharacterCollectionRecord[]>("collections");
-  // Characters saved before collections existed are adopted into a new collection here.
-  for (const character of characters) {
-    if (character.collectionId) continue;
-    character.collectionId = randomUUID();
-    await saveCharacter(character);
-  }
-  return normalizeCollections(stored, characters);
+  return (stored ?? []).map((collection) => ({
+    ...collection,
+    corporationSettings: normalizeCorporationSettings(collection.corporationSettings),
+  }));
 }
 
 export async function getCollection(collectionId?: string) {
@@ -452,17 +458,12 @@ export async function getCollection(collectionId?: string) {
   const storage = await initStorage();
   const stored = await storage.getItem<CharacterCollectionRecord[]>("collections");
   const collection = stored?.find((record) => record.collectionId === collectionId);
-  if (collection) return collection;
-  return (await getCollections()).find((record) => record.collectionId === collectionId) ?? null;
+  return collection ?? null;
 }
 
 export async function getCollectionForCharacter(characterId: number) {
   const character = await getCharacter(characterId);
-  if (character?.collectionId) return getCollection(character.collectionId);
-  return (
-    (await getCollections()).find((collection) => collection.characterIds.includes(characterId))
-    ?? null
-  );
+  return character?.collectionId ? getCollection(character.collectionId) : null;
 }
 
 export async function createCollection(): Promise<CharacterCollectionRecord> {
@@ -496,17 +497,22 @@ export async function saveCollection(record: CharacterCollectionRecord) {
   });
 }
 
-export async function deleteCharacter(characterId: number, collectionId: string) {
-  const storage = await initStorage();
+export async function deleteCharacter(
+  characterId: number,
+  collectionId: string,
+  providedStorage?: Storage,
+) {
+  const storage = providedStorage ?? (await initStorage());
   await storage.runTransaction(async (transaction) => {
-    const characters = await getCharactersInTransaction(transaction);
-    const character = characters.find((record) => record.characterId === characterId);
+    const character = normalizeCharacter(
+      await transaction.getItem<unknown>(characterRecordKey(characterId)),
+    );
     if (!character || character.collectionId !== collectionId) {
       throw new Error("Character is not attached to this collection.");
     }
 
     const storedCollections = await transaction.getItem<CharacterCollectionRecord[]>("collections");
-    const collections = normalizeCollections(storedCollections, characters);
+    const collections = storedCollections ?? [];
     for (const collection of collections) {
       collection.characterIds = collection.characterIds.filter((id) => id !== characterId);
     }
@@ -516,16 +522,32 @@ export async function deleteCharacter(characterId: number, collectionId: string)
   });
 }
 
-export async function mergeCollections(targetId: string, sourceId: string) {
+export async function mergeCollections(
+  targetId: string,
+  sourceId: string,
+  providedStorage?: Storage,
+) {
   if (targetId === sourceId) return;
-  const storage = await initStorage();
+  const storage = providedStorage ?? (await initStorage());
   await storage.runTransaction(async (transaction) => {
-    const characters = await getCharactersInTransaction(transaction);
     const storedCollections = await transaction.getItem<CharacterCollectionRecord[]>("collections");
-    const collections = normalizeCollections(storedCollections, characters);
+    const collections = storedCollections ?? [];
     const target = collections.find((collection) => collection.collectionId === targetId);
     const source = collections.find((collection) => collection.collectionId === sourceId);
     if (!target || !source) throw new Error("Collection not found");
+    const characters = await Promise.all(
+      source.characterIds.map(async (characterId) => {
+        const character = normalizeCharacter(
+          await transaction.getItem<unknown>(characterRecordKey(characterId)),
+        );
+        if (!character || character.collectionId !== sourceId) {
+          throw new Error(
+            "Collection membership is inconsistent; migration or repair is required.",
+          );
+        }
+        return character;
+      }),
+    );
     target.characterIds = [...new Set([...target.characterIds, ...source.characterIds])];
     target.lastSeenAt = new Date().toISOString();
     target.facilities = mergeFacilitySettings(
@@ -540,13 +562,7 @@ export async function mergeCollections(targetId: string, sourceId: string) {
       if (character.collectionId === sourceId) character.collectionId = targetId;
     }
     const rawSessions = await transaction.getItem<StoredSessionRecord[]>("sessions");
-    const sessions = (rawSessions ?? []).map((session) => ({
-      sessionId: session.sessionId,
-      collectionId: session.collectionId ?? session.accountId,
-      authenticatedCharacterId: session.authenticatedCharacterId,
-      createdAt: session.createdAt,
-      lastSeenAt: session.lastSeenAt,
-    }));
+    const sessions = normalizeSessions(rawSessions);
     for (const session of sessions) {
       if (session.collectionId === sourceId) session.collectionId = targetId;
     }
@@ -706,7 +722,7 @@ export async function saveCharacterTokens(
   previousAccessToken: string,
   tokenSet: TokenSet,
 ): Promise<TokenSet> {
-  const character = await getCharacter(characterId);
+  const character = await getCharacter(characterId, { fresh: true });
   if (!character) return tokenSet;
   const storage = await initStorage();
   return storage.runTransaction(async (transaction) => {
@@ -758,28 +774,7 @@ export async function saveSession(record: SessionRecord) {
 
 export async function savePendingMerge(mergeId: string, record: PendingMergeRecord) {
   const storage = await initStorage();
-  await storage.runTransaction(async (transaction) => {
-    const pendingMerges = await transaction.getItemsByPrefix("pending-merge:");
-    const now = Date.now();
-    for (const pendingMerge of pendingMerges) {
-      const pendingMergeValue = pendingMerge.value;
-      const expiresAt =
-        pendingMergeValue
-        && typeof pendingMergeValue === "object"
-        && !Array.isArray(pendingMergeValue)
-        && "expiresAt" in pendingMergeValue
-          ? pendingMergeValue.expiresAt
-          : undefined;
-      if (
-        typeof expiresAt !== "string"
-        || !Number.isFinite(Date.parse(expiresAt))
-        || Date.parse(expiresAt) <= now
-      ) {
-        transaction.deleteItem(pendingMerge.key);
-      }
-    }
-    transaction.setItem(`pending-merge:${mergeId}`, record);
-  });
+  await storage.setItem(`pending-merge:${mergeId}`, record);
 }
 
 export async function getPendingMerge(mergeId: string) {
@@ -787,5 +782,5 @@ export async function getPendingMerge(mergeId: string) {
 }
 
 export async function deletePendingMerge(mergeId: string) {
-  await (await initStorage()).setItem(`pending-merge:${mergeId}`, null);
+  await (await initStorage()).deleteItem(`pending-merge:${mergeId}`);
 }

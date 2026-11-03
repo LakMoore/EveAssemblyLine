@@ -6,6 +6,7 @@ import {
 } from "../src/lib/planning/planRequestLogger";
 
 const legacyStorageKeyPrefix = "plan-request-log:";
+const migrationKey = "migration:plan-request-logs:v1";
 
 type MigrationOptions = {
   apply: boolean;
@@ -41,6 +42,10 @@ function parseOptions(): MigrationOptions {
 /** Copies legacy Firestore plan logs into Cloud Storage and metadata documents. */
 async function migratePlanRequestLogs(options: MigrationOptions): Promise<void> {
   const storage = await initStorage();
+  if (await storage.getItem(migrationKey)) {
+    console.log("Plan request log migration already completed; scan skipped.");
+    return;
+  }
   const stored = await storage.getItemsByPrefix(legacyStorageKeyPrefix);
   let migrated = 0;
   let skipped = 0;
@@ -80,6 +85,12 @@ async function migratePlanRequestLogs(options: MigrationOptions): Promise<void> 
     migrated += 1;
   }
 
+  if (options.apply && malformed === 0) {
+    await storage.runTransaction(async (transaction) => {
+      if (await transaction.getItem(migrationKey)) return;
+      transaction.setItem(migrationKey, { completedAt: new Date().toISOString() });
+    });
+  }
   console.log(
     `${options.apply ? "Migrated" : "Would migrate"} ${migrated} simulator logs; skipped ${skipped} already migrated simulator logs; left ${legacyPlanLogs} legacy plan logs and ${malformed} malformed records in place.`,
   );

@@ -499,7 +499,7 @@ async function getUsableToken(record: Pick<CharacterTokenRecord, "characterId" |
   if (existing) return existing;
   const refresh = Promise.resolve()
     .then(async () => {
-      const current = await getCharacter(record.characterId);
+      const current = await getCharacter(record.characterId, { fresh: true });
       const currentTokenSet = current?.personalAuth ?? tokenSet;
       if (Date.parse(currentTokenSet.accessTokenExpiresAt) > Date.now() + 5 * 60 * 1000) {
         tokenContexts.set(currentTokenSet, { characterId: record.characterId });
@@ -525,7 +525,7 @@ async function refreshTokenAfterAuthorizationFailure(characterId: number, tokenS
   if (existing) return existing;
   const refresh = Promise.resolve()
     .then(async () => {
-      const current = await getCharacter(characterId);
+      const current = await getCharacter(characterId, { fresh: true });
       const currentTokenSet = current?.personalAuth;
       if (!currentTokenSet) throw new Error("Character token is missing.");
       if (currentTokenSet.accessToken !== tokenSet.accessToken) return currentTokenSet;
@@ -633,7 +633,7 @@ async function requestEsiAttempt<Schema extends z.ZodType>(
   if (!response.ok) {
     if (response.status === 401 && tokenSet && options.retryAuthorization !== false) {
       const context = tokenContexts.get(tokenSet);
-      const current = context ? await getCharacter(context.characterId) : null;
+      const current = context ? await getCharacter(context.characterId, { fresh: true }) : null;
       const currentTokenSet = context ? current?.personalAuth : undefined;
       const tokenChanged =
         currentTokenSet

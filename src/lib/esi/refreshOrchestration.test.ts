@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   buildRefreshUnits,
   RefreshCoordinator,
+  RefreshBatchCache,
   runRefreshUnits,
   type RefreshUnit,
 } from "./refreshOrchestration";
@@ -185,4 +186,23 @@ void test("allows a unit to run again after its previous refresh settles", async
   );
 
   assert.equal(calls, 2);
+});
+
+void test("batch calculations share sequential work but isolate sessions and new refreshes", async () => {
+  const cache = new RefreshBatchCache<number>(100, 2);
+  let calls = 0;
+  const work = () => Promise.resolve(++calls);
+  const first = cache.run("session-a:batch-one", work, 0);
+  assert.equal(await first, 1);
+  assert.strictEqual(cache.run("session-a:batch-one", work, 1), first);
+  assert.equal(await cache.run("session-b:batch-one", work, 1), 2);
+  assert.equal(await cache.run("session-a:batch-two", work, 1), 3);
+  assert.equal(await cache.run("session-a:batch-one", work, 2), 4);
+  assert.equal(await cache.run("session-a:batch-one", work, 103), 5);
+});
+
+void test("failed batch calculations do not poison a refresh retry", async () => {
+  const cache = new RefreshBatchCache<number>();
+  await assert.rejects(cache.run("batch", () => Promise.reject(new Error("unavailable"))));
+  assert.equal(await cache.run("batch", () => Promise.resolve(42)), 42);
 });

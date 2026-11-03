@@ -276,6 +276,13 @@ For Firebase App Hosting, use the runtime-provided `FIREBASE_CONFIG` and Applica
 
 `src/lib/storage.ts` initializes and reuses the Firebase Admin app and Firestore client. `src/lib/auth/tokensStore.ts` provides typed helpers for accounts, character collections, sessions, pending SSO state, and token records. Local `data/` files are disposable legacy state and are not a supported persistence mechanism.
 
+Routine owner refreshes must not enumerate all character or token records. Director lookup uses the
+indexed `value.corporationId` field, preserving requester priority and cross-collection consent rules.
+Document reads are deduplicated within each request, with mutation invalidation and fresh token
+recovery reads. Session-scoped refresh batch IDs share facility calculations without retaining tokens.
+Collection membership repair belongs in the versioned deployment migration, not a read-time fallback;
+expired pending authorization cleanup belongs in explicit maintenance, not merge creation.
+
 ## 4.1 Auth and asset storage model (`src/lib/auth/model.ts`)
 
 ```ts

@@ -16,6 +16,7 @@ function fixture() {
     getItem: <T>(key: string) =>
       Promise.resolve(structuredClone(records.get(key)) as T | undefined),
     getItemsByPrefix: () => Promise.resolve([]),
+    getItemsByField: () => Promise.resolve([]),
     setItem: (key, value) => {
       records.set(key, structuredClone(value));
       return Promise.resolve();

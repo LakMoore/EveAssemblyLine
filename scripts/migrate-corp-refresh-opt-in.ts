@@ -4,6 +4,7 @@ const characterRecordPrefix = "character:";
 const currentOptInField = "allowCorpRefreshOptIn";
 const legacyOptInField = "allowCorporationRefreshSharing";
 const applyRequested = process.argv.includes("--apply");
+const migrationKey = "migration:corp-refresh-opt-in:v1";
 
 type RawRecord = Record<string, unknown>;
 
@@ -14,6 +15,9 @@ function isRecord(value: unknown): value is RawRecord {
 async function migrate() {
   const storage = await initStorage();
   return storage.runTransaction(async (transaction) => {
+    if (await transaction.getItem(migrationKey)) {
+      return { found: 0, changed: 0, malformed: 0, skipped: true };
+    }
     const entries = await transaction.getItemsByPrefix(characterRecordPrefix);
     let changed = 0;
     let malformed = 0;
@@ -38,12 +42,18 @@ async function migrate() {
       const { [legacyOptInField]: _legacyOptInValue, ...recordWithoutLegacyOptIn } = nextRecord;
       transaction.setItem(entry.key, recordWithoutLegacyOptIn);
     }
-    return { found: entries.length, changed, malformed };
+    if (applyRequested && malformed === 0) {
+      transaction.setItem(migrationKey, { completedAt: new Date().toISOString() });
+    }
+    return { found: entries.length, changed, malformed, skipped: false };
   });
 }
 
 migrate()
   .then((summary) => {
+    if (summary.skipped) {
+      console.log("Corporation refresh opt-in migration already completed; scan skipped.");
+    }
     console.log(`Character records found: ${summary.found}`);
     console.log(`Character records to update: ${summary.changed}`);
     console.log(`Malformed character records retained: ${summary.malformed}`);

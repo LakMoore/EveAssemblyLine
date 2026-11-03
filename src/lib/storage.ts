@@ -1,12 +1,17 @@
 import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin/app";
 import { FieldPath, getFirestore, type Firestore } from "firebase-admin/firestore";
+import { invalidateStorageReads, readStorageValue } from "./storageReadCache";
 
 const storageCollection = "assemblyLineStorage";
 let firestorePromise: Promise<Firestore> | undefined;
 
 export interface Storage {
-  getItem<T>(key: string): Promise<T | undefined>;
+  getItem<T>(key: string, options?: { fresh?: boolean }): Promise<T | undefined>;
   getItemsByPrefix(prefix: string): Promise<Array<{ key: string; value: unknown }>>;
+  getItemsByField(
+    field: string,
+    value: string | number | boolean,
+  ): Promise<Array<{ key: string; value: unknown }>>;
   setItem(key: string, value: unknown): Promise<void>;
   deleteItem(key: string): Promise<void>;
   runTransaction<T>(callback: (transaction: StorageTransaction) => Promise<T>): Promise<T>;
@@ -64,12 +69,18 @@ function getFirebaseOptions() {
   return undefined;
 }
 
-export async function initStorage() {
+export async function initStorage(): Promise<Storage> {
   const database = await getFirestoreDatabase();
   return {
-    async getItem<T>(key: string) {
-      const snapshot = await database.collection(storageCollection).doc(key).get();
-      return snapshot.exists ? (snapshot.data()?.value as T) : undefined;
+    getItem<T>(key: string, options?: { fresh?: boolean }): Promise<T | undefined> {
+      return readStorageValue<T | undefined>(
+        `document:${key}`,
+        async () => {
+          const snapshot = await database.collection(storageCollection).doc(key).get();
+          return snapshot.exists ? (snapshot.data()?.value as T) : undefined;
+        },
+        options?.fresh,
+      );
     },
     async getItemsByPrefix(prefix: string) {
       const snapshots = await database
@@ -82,6 +93,25 @@ export async function initStorage() {
         value: snapshot.data().value as unknown,
       }));
     },
+    /** Reads only documents matching an indexed field within their stored value. */
+    getItemsByField(
+      field: string,
+      value: string | number | boolean,
+    ): Promise<Array<{ key: string; value: unknown }>> {
+      return readStorageValue(
+        `field:${JSON.stringify([field, value])}`,
+        async () => {
+          const snapshots = await database
+            .collection(storageCollection)
+            .where(new FieldPath("value", field), "==", value)
+            .get();
+          return snapshots.docs.map((snapshot) => ({
+            key: snapshot.id,
+            value: snapshot.data().value as unknown,
+          }));
+        },
+      );
+    },
     async setItem(key: string, value: unknown) {
       await database
         .collection(storageCollection)
@@ -90,12 +120,14 @@ export async function initStorage() {
           value: withoutUndefined(value),
           updatedAt: new Date(),
         });
+      invalidateStorageReads();
     },
     async deleteItem(key: string) {
       await database.collection(storageCollection).doc(key).delete();
+      invalidateStorageReads();
     },
     async runTransaction<T>(callback: (transaction: StorageTransaction) => Promise<T>) {
-      return database.runTransaction(async (transaction) =>
+      const result = await database.runTransaction(async (transaction) =>
         callback({
           async getItem<K>(key: string) {
             const snapshot = await transaction.get(database.collection(storageCollection).doc(key));
@@ -127,6 +159,8 @@ export async function initStorage() {
           },
         }),
       );
+      invalidateStorageReads();
+      return result;
     },
   } satisfies Storage;
 }

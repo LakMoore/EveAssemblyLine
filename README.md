@@ -176,7 +176,7 @@ session can always refresh that Director's corporation when the required scopes 
 4. Select a database location close to the App Hosting backend and confirm **Create**. The default `(default)` database is sufficient.
 5. Open **Project settings > Service accounts** and identify the service account used by the App Hosting backend. Grant it a Firestore role such as **Cloud Datastore User** (`roles/datastore.user`) at the project level if it does not already have access.
 6. Confirm the App Hosting backend service account can create, read, and delete objects in the default Firebase Storage bucket.
-7. Roll out the App Hosting backend. The normal build runs `next build` and does not run the plan-log migration; use the migration commands below when existing request logs need migration.
+7. Roll out the App Hosting backend. The configured App Hosting build prepares SDE data and runs the required migrations before `next build`; plain `npm run build` does not run database migrations.
 
 For local ADC setup, install the Google Cloud CLI, run `gcloud auth application-default login`, set `FIREBASE_PROJECT_ID` in `.env.local`, and run the app from the application root. Do not use production credentials for local experiments; use a separate Firebase project or the Firestore emulator.
 
@@ -210,6 +210,47 @@ npm run migrate-corporation-settings -- --apply
 
 Malformed collection records and corporation settings are retained and reported by the migration;
 they are not silently discarded.
+
+### Firestore read control
+
+Routine refreshes do not enumerate all character/token documents. Director selection uses the
+automatic single-field index on `value.corporationId`, checks consent and current token scopes,
+and loads only relevant token overrides. Keep that field indexed. Global prefix enumeration is
+reserved for the explicit administrator summary and maintenance/migration commands.
+
+Refresh requests reuse document reads only within one request. Cached values are cloned, durable
+writes invalidate the request cache, and token recovery bypasses cached reads. Each browser refresh
+also sends a UUID batch ID: facility calculations are shared for that session, batch, language, and
+saved collection settings, with a five-minute expiry and a 100-batch process limit. No access or
+refresh tokens are retained in the batch cache. A new refresh uses a new batch ID.
+
+Collection membership is repaired by a one-way, transactional migration before the new application
+is deployed. For deployments outside App Hosting, run it before starting this version:
+
+```bash
+npm run migrate-collection-membership
+npm run migrate-collection-membership -- --apply
+```
+
+It preserves collection settings, assigns unowned characters a collection, removes stale membership,
+and aborts without discarding malformed records. Successful apply records a completion marker, so
+later deployments perform one marker read rather than scanning characters again. The corporation
+refresh opt-in and plan-log migrations also skip completed scans; retained malformed records prevent
+completion being marked. Do not remove migration markers during routine operation.
+
+Consumed SSO/merge records are deleted rather than stored as null. Expired abandoned records and old
+null records are cleaned only by this explicit maintenance command, never during a user request:
+
+```bash
+npm run cleanup-expired-auth
+npm run cleanup-expired-auth -- --apply
+```
+
+The command defaults to a dry run, rechecks expiry transactionally before deleting, and retains and
+reports malformed records. Run maintenance with authorized credentials for the intended database;
+it deliberately reads the pending-record prefixes. Monitor Query Insights after deployment: normal
+refresh traffic should no longer execute the document-name prefix query. Administrator enumeration
+and explicit maintenance still incur reads.
 
 ## Fitting Library
 

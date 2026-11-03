@@ -750,10 +750,10 @@ export async function getCorporationSourceCatalog(
           ),
         ),
       ];
-      const nameResolver = await findCorporationDirector(
-        policy.corporationId,
-        requesterCharacterId,
-      );
+      const nameResolver =
+        unnamedContainerIds.length > 0
+          ? await findCorporationDirector(policy.corporationId, requesterCharacterId)
+          : null;
       if (unnamedContainerIds.length > 0 && nameResolver) {
         try {
           const names = await fetchAssetNames(

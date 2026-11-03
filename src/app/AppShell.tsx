@@ -568,6 +568,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             )
           : allUnits;
         setRefreshProgress({ completed: 0, total: units.length });
+        const refreshBatchId = window.crypto.randomUUID();
         const results = await runRefreshUnits(
           units,
           async (unit) => {
@@ -582,6 +583,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
+                  refreshBatchId,
                   eTags: cachedSnapshot ? getOwnerSnapshotETags(cachedSnapshot.snapshot) : {},
                 }),
               },
