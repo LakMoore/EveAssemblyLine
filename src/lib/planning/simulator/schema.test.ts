@@ -42,6 +42,23 @@ void test("defaults the simulator policy", () => {
   assert.deepEqual(parsed.simulation.characters, []);
 });
 
+void test("accepts an explicit unscheduled request and rejects non-boolean scheduling controls", () => {
+  const parsed = parseSimulatorRequest({
+    ...request(),
+    simulation: { version: 1, schedulingEnabled: false },
+  });
+  assert.equal(parsed.simulation.schedulingEnabled, false);
+  assert.deepEqual(parsed.simulation.slots, []);
+  assert.equal(parseSimulatorRequest(request()).simulation.schedulingEnabled, true);
+  assert.equal(
+    simulatorRequestSchema.safeParse({
+      ...request(),
+      simulation: { version: 1, schedulingEnabled: "false" },
+    }).success,
+    false,
+  );
+});
+
 void test("accepts the inter-stockpile hauling policy", () => {
   const parsed = parseSimulatorRequest({
     ...request(),

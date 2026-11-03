@@ -12,7 +12,11 @@ import {
   type SimulationTransaction,
 } from "./ledger";
 import { settleReprocessing } from "./reprocessing";
-import { scheduleSimulationJobs, type SimulationScheduleResult } from "./scheduler";
+import {
+  scheduleSimulationJobs,
+  unscheduledSimulationJobs,
+  type SimulationScheduleResult,
+} from "./scheduler";
 import { allocateScheduledIndustryInputs } from "./scheduledAllocation";
 import { normalizeSimulatorInventory, type SimulatorInventory } from "./sourceLots";
 import { serializeStableSimulationRequest } from "./stableRequest";
@@ -598,37 +602,47 @@ export async function simulateIndustry(
     "simulate-industry-demand",
     () => simulateIndustryDemand(request, context, inventory, graph, profiler),
   );
-  measureSyncProfiled(
-    profiler,
-    "allocate-scheduled-inputs",
-    () => {
-      allocateScheduledIndustryInputs(request, industry, inventory);
-    },
-  );
+  const schedulingEnabled = request.simulation.schedulingEnabled !== false;
+  if (schedulingEnabled) {
+    measureSyncProfiled(
+      profiler,
+      "allocate-scheduled-inputs",
+      () => {
+        allocateScheduledIndustryInputs(request, industry, inventory);
+      },
+    );
+  }
   const schedules = measureSyncProfiled(
     profiler,
     "schedule-industry-jobs",
     () =>
-      scheduleSimulationJobs(
-        industry.manufacturingJobs,
-        industry.reactionJobs,
-        industry.inventionJobs,
-        industry.copyJobs,
-        request.simulation.characters,
-        new Map(
-          (request.facilityProfiles ?? []).map(({ locationId, systemId }) => [
-            locationId,
-            systemId,
-          ]),
-        ),
-        {
-          manufacturing: request.skillTimeMultipliers?.manufacturing ?? 1,
-          reactions: request.skillTimeMultipliers?.reactions ?? 1,
-        },
-        industry.jobSkillRequirements,
-        request.simulation.maxReactionJobDurationHours,
-        request.simulation.slots,
-      ),
+      schedulingEnabled
+        ? scheduleSimulationJobs(
+            industry.manufacturingJobs,
+            industry.reactionJobs,
+            industry.inventionJobs,
+            industry.copyJobs,
+            request.simulation.characters,
+            new Map(
+              (request.facilityProfiles ?? []).map(({ locationId, systemId }) => [
+                locationId,
+                systemId,
+              ]),
+            ),
+            {
+              manufacturing: request.skillTimeMultipliers?.manufacturing ?? 1,
+              reactions: request.skillTimeMultipliers?.reactions ?? 1,
+            },
+            industry.jobSkillRequirements,
+            request.simulation.maxReactionJobDurationHours,
+            request.simulation.slots,
+          )
+        : unscheduledSimulationJobs(
+            industry.manufacturingJobs,
+            industry.reactionJobs,
+            industry.inventionJobs,
+            industry.copyJobs,
+          ),
   );
   const producingJobs = [...schedules.manufacturingJobs, ...schedules.reactionJobs];
   const jobDepthsById = new Map(
@@ -766,11 +780,12 @@ export async function simulateIndustry(
       generatedAt,
       sdeRevision: context.sdeRevision,
       normalizedInputHash: resultInputHash,
+      schedulingEnabled,
       warningCount: warnings.length,
       invariantViolationCount: projection.invariantViolations.length,
       unresolvedAssetCount: inventory.unresolvedLotCount,
     },
-    scheduleSlots: request.simulation.slots,
+    scheduleSlots: schedulingEnabled ? request.simulation.slots : [],
     lists,
     ledgers,
   };

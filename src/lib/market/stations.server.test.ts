@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { existsSync } from "node:fs";
+import { getStationLocations } from "@/lib/reference/stations.server";
+import { stationLocationSchema } from "@/lib/reference/stations";
+import { getStations } from "@/cache/services/sdeCache";
+import { sdeLanguages } from "@/lib/reference/languages";
 import type { AssetLocation } from "@/lib/auth/model";
 import { emptyActivitiesRequest } from "@/lib/planning/facilities";
 import {
@@ -29,6 +34,42 @@ const stations: MarketStationSearchOption[] = [
     kind: "station",
   },
 ];
+
+void test(
+  "public SDE catalogue resolves stations without ESI and reuses its cache",
+  {
+    skip: !existsSync("sde/processed/npcStations.json"),
+  },
+  async (context) => {
+    context.mock.method(
+      globalThis,
+      "fetch",
+      () => {
+        throw new Error("The SDE catalogue must not call ESI or any external service.");
+      },
+    );
+    const catalogue = await getStationLocations("en");
+    assert.equal(catalogue.length, (await getStations()).size);
+    assert.equal(
+      catalogue.find((station) => station.locationId === 60_003_760)?.name,
+      stations[0].name,
+    );
+    assert.equal(
+      catalogue.find((station) => station.locationId === 60_008_494)?.name,
+      stations[2].name,
+    );
+    assert.ok(catalogue.every((station) => stationLocationSchema.safeParse(station).success));
+    assert.strictEqual(await getStationLocations("en"), catalogue);
+    for (const language of sdeLanguages) {
+      const localized = await getStationLocations(language.code);
+      assert.equal(localized.length, catalogue.length);
+      assert.ok(localized.every((station) => stationLocationSchema.safeParse(station).success));
+      assert.ok(
+        localized.find((station) => station.locationId === 60_015_166)?.name.endsWith("Tribunal"),
+      );
+    }
+  },
+);
 
 void test("matches every partial station-name term and ranks prefix matches first", () => {
   const matches = filterMarketStationOptions([stations[2], stations[1], stations[0]], "jita navy");

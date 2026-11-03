@@ -4,6 +4,7 @@ import { getPlanningDatabase, structureStoreName } from "./planningDatabase";
 const structureKey = "known";
 const localStorageKey = "assembly-line-known-structures";
 
+/** Validates saved structures; zero rig IDs denote unfilled rig slots. */
 function isKnownStructure(value: unknown): value is KnownStructure {
   if (!value || typeof value !== "object") return false;
   const structure = value as Record<string, unknown>;
@@ -24,7 +25,7 @@ function isKnownStructure(value: unknown): value is KnownStructure {
     && typeof structure.size === "string"
     && typeof structure.name === "string"
     && Array.isArray(structure.rigTypeIds)
-    && structure.rigTypeIds.every((typeId) => Number.isSafeInteger(typeId) && typeId > 0)
+    && structure.rigTypeIds.every((typeId) => Number.isSafeInteger(typeId) && typeId >= 0)
   );
 }
 

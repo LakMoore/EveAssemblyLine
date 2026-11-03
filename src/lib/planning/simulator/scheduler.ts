@@ -802,3 +802,33 @@ export function scheduleSimulationJobs(
     warnings: [...industry.warnings, ...science.warnings],
   };
 }
+
+/** Preserves dependency depths and calculated work without assigning character slots or dates. */
+export function unscheduledSimulationJobs(
+  manufacturingJobs: readonly SimulationIndustryJob[],
+  reactionJobs: readonly SimulationIndustryJob[],
+  inventionJobs: readonly SimulationInventionJob[],
+  copyJobs: readonly SimulationCopyJob[],
+): SimulationScheduleResult {
+  const depths = scheduledJobDepths(
+    [...manufacturingJobs, ...reactionJobs],
+    inventionJobs,
+    copyJobs,
+  );
+  return {
+    manufacturingJobs: manufacturingJobs.map((job) => ({
+      ...job,
+      depth: depths.get(job.jobId) ?? job.depth,
+    })),
+    reactionJobs: reactionJobs.map((job) => ({
+      ...job,
+      depth: depths.get(job.jobId) ?? job.depth,
+    })),
+    inventionJobs: inventionJobs.map((job) => ({
+      ...job,
+      depth: depths.get(job.jobId) ?? job.depth,
+    })),
+    copyJobs: copyJobs.map((job) => ({ ...job, depth: depths.get(job.jobId) ?? job.depth })),
+    warnings: [],
+  };
+}

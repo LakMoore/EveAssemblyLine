@@ -14,9 +14,13 @@ import type {
   IndustryInstallationTypesRecord,
   IndustryModifierSourcesRecord,
   IndustryTargetFiltersRecord,
+  MapMoonsRecord,
+  MapPlanetsRecord,
   MapSolarSystemsRecord,
   MarketGroupsRecord,
+  NpcCorporationsRecord,
   NpcStationsRecord,
+  StationOperationsRecord,
   TypeDogmaRecord,
   TypeBonusRecord,
   TypesRecord,
@@ -108,6 +112,39 @@ function getOnce<T>(name: string, get: () => T) {
     });
   loadPromises.set(name, promise);
   return promise;
+}
+
+/** Returns cached SDE records used to construct localized NPC station names without ESI. */
+export function getStationNamingData() {
+  return getOnce(
+    "stationNaming",
+    () => {
+      const corporations = records<NpcCorporationsRecord>("npcCorporations.json");
+      const operations = records<StationOperationsRecord>("stationOperations.json");
+      const planets = records<MapPlanetsRecord>("mapPlanets.json");
+      const moons = records<MapMoonsRecord>("mapMoons.json");
+      if (!corporations.length || !operations.length || !planets.length || !moons.length) {
+        throw new Error("SDE station naming data is missing. Run npm run sde:prepare.");
+      }
+      return {
+        corporations: new Map(corporations.map((record) => [record._key, { name: record.name }])),
+        operations: new Map(
+          operations.map((record) => [record._key, { operationName: record.operationName }]),
+        ),
+        planets: new Map(planets.map((record) => [record._key, { uniqueName: record.uniqueName }])),
+        moons: new Map(
+          moons.map((record) => [
+            record._key,
+            {
+              orbitID: record.orbitID,
+              orbitIndex: record.orbitIndex,
+              uniqueName: record.uniqueName,
+            },
+          ]),
+        ),
+      };
+    },
+  );
 }
 
 export function getTypes() {

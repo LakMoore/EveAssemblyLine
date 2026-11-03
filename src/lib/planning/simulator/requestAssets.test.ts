@@ -1,8 +1,115 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultSettings } from "@/lib/planning/preferences";
-import { createPlannerSimulationRequest } from "./plannerRequest";
+import { createPlannerSimulationRequest, getSharedLocationOptions } from "./plannerRequest";
 import { filterSimulationAssetsByTakeAccess, prepareSimulationAssets } from "./requestAssets";
+import { simulatorRequestSchema } from "./schema";
+
+void test("prefixes structure options with their systems exactly once and leaves stations unchanged", () => {
+  const structure = {
+    locationId: 1,
+    systemName: "Jita",
+    name: "Guru Forge",
+    kind: "structure" as const,
+    baseYield: 0,
+    baseManufacturingMe: 0,
+  };
+  const station = {
+    ...structure,
+    locationId: 60_003_760,
+    kind: "station" as const,
+    name: "Jita IV - Moon 4 - Caldari Navy Assembly Plant",
+  };
+  const options = getSharedLocationOptions(
+    [],
+    [structure, { ...structure, locationId: 2, name: "Jita - Guru Forge" }, station],
+    [],
+  );
+  assert.deepEqual(
+    options.map((option) => option.name),
+    ["Jita - Guru Forge", "Jita - Guru Forge", station.name],
+  );
+});
+
+void test("keeps SDE stations and their systems in anonymous simulator facility profiles", () => {
+  const station = {
+    locationId: 60_003_760,
+    systemId: 30_000_142,
+    systemName: "Jita",
+    name: "Jita IV - Moon 4 - Caldari Navy Assembly Plant",
+    kind: "station" as const,
+    baseYield: 50,
+    baseManufacturingMe: 0,
+  };
+  assert.deepEqual(
+    getSharedLocationOptions([], [station, { ...station, baseYield: 0 }], []),
+    [station],
+  );
+  const request = createPlannerSimulationRequest({
+    stockpiles: [
+      {
+        id: "offline-station",
+        name: "Offline station",
+        locations: {
+          stock: station.locationId,
+          manufacturing: station.locationId,
+          reactions: station.locationId,
+          reprocessing: station.locationId,
+          copying: station.locationId,
+          invention: station.locationId,
+        },
+        items: [
+          {
+            typeId: 34,
+            name: "Tritanium",
+            quantity: 1,
+            me: 0,
+            te: 0,
+            categoryName: "Minerals",
+            fromCompression: false,
+          },
+        ],
+      },
+    ],
+    stock: [],
+    requestReady: true,
+    settings: defaultSettings,
+    characterStatuses: [],
+    language: "en",
+    locationOptions: [],
+    cachedAssetLocations: [
+      station,
+      ...Array.from(
+        { length: 1000 },
+        (_, index) => ({
+          ...station,
+          locationId: 61_000_000 + index,
+        }),
+      ),
+    ],
+    knownStructures: [],
+    haulExclusions: [],
+    jobs: null,
+    includeStock: false,
+    simulateSurplus: false,
+    allowInterStockpileHauling: false,
+    onlyIncludeTakeAccessAssets: false,
+  });
+  assert.ok(request);
+  assert.deepEqual(
+    request.facilityProfiles,
+    [
+      {
+        locationId: station.locationId,
+        systemId: station.systemId,
+        sizeId: 0,
+        buildTypeGroups: {},
+      },
+    ],
+  );
+  assert.equal(request.simulation.schedulingEnabled, false);
+  assert.ok(simulatorRequestSchema.safeParse(request).success);
+});
 
 void test("filters corporation assets without TAKE access and preserves personal assets", () => {
   const filtered = filterSimulationAssetsByTakeAccess([
@@ -291,6 +398,9 @@ void test("includes corporation sell orders in the simulator request assets", ()
       },
     ],
   );
+  assert.equal(request.simulation.schedulingEnabled, false);
+  assert.deepEqual(request.simulation.characters, []);
+  assert.deepEqual(request.simulation.slots, []);
 });
 
 void test("preserves packaged in-flight industry outputs", () => {

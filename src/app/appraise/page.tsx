@@ -24,6 +24,7 @@ import {
 import styles from "../page.module.css";
 import { Label } from "@/components/ui/label";
 import { trackAnalyticsEvent } from "@/lib/client/analyticsConsent";
+import { z } from "zod";
 
 type AppraiseItem = {
   name: string;
@@ -55,6 +56,17 @@ type AppraiseInputItem = {
   typeId: number;
   quantity: number;
 };
+
+const plannerAppraisalImportKey = "assemblyline:appraise:planner-import";
+const plannerAppraisalImportSchema = z.array(
+  z
+    .object({
+      name: z.string().trim().min(1),
+      typeId: z.number().int().positive(),
+      quantity: z.number().int().nonnegative(),
+    })
+    .strict(),
+);
 
 type AppraiseResponse = {
   market?: string;
@@ -94,6 +106,50 @@ export default function AppraisePage() {
   const appraisalRequestId = useRef(0);
   const currentLanguage = useRef(language);
   const languageGeneration = useRef(0);
+  const plannerImportRef = useRef(false);
+
+  useEffect(() => {
+    if (plannerImportRef.current) return;
+    plannerImportRef.current = true;
+
+    let serializedItems: string | null;
+    try {
+      serializedItems = window.sessionStorage.getItem(plannerAppraisalImportKey);
+      if (serializedItems) window.sessionStorage.removeItem(plannerAppraisalImportKey);
+    }
+    catch {
+      queueMicrotask(() => {
+        setError("Could not load planner materials for appraisal.");
+      });
+      return;
+    }
+    if (!serializedItems) return;
+
+    let importedItems: unknown;
+    try {
+      importedItems = JSON.parse(serializedItems);
+    }
+    catch {
+      queueMicrotask(() => {
+        setError("Could not load planner materials for appraisal.");
+      });
+      return;
+    }
+    const parsedItems = plannerAppraisalImportSchema.safeParse(importedItems);
+    if (!parsedItems.success) {
+      queueMicrotask(() => {
+        setError("Could not load planner materials for appraisal.");
+      });
+      return;
+    }
+
+    startTransition(() => {
+      setInputItems(parsedItems.data);
+      setItems([]);
+      setTotals(null);
+      setError("");
+    });
+  }, []);
 
   useEffect(() => {
     currentLanguage.current = language;

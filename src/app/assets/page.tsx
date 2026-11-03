@@ -5,9 +5,14 @@ import { NoPrefetchLink } from "@/components/NoPrefetchLink";
 import { useAppLanguage } from "../AppShell";
 import {
   deleteStock,
+  deleteManualStock,
+  clearManualStock,
+  isKnownStructureLocation,
   loadStockRecords,
   locationKey,
+  mergeKnownStockLocations,
   saveStock,
+  stockLocationId,
   type StockRecord,
 } from "@/lib/planning/stockStore";
 import { loadStructures } from "@/lib/planning/structureStore";
@@ -23,7 +28,7 @@ import {
   loadClientJobs,
   groupClientAssetsByLocation,
   loadClientAssets,
-  type ClientAssetsResponse,
+  loadClientSession,
   type ClientJobsResponse,
 } from "@/lib/client/requestCache";
 import {
@@ -35,8 +40,18 @@ import { type KnownStructure } from "@/lib/planning/preferences";
 import TypeIdentity from "@/components/TypeIdentity/TypeIdentity";
 import DialogBody from "@/components/DialogBody";
 import ResponsiveDialogDrawer from "@/components/ResponsiveDialogDrawer";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { toast } from "@/components/ui/toast";
 import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
@@ -76,13 +91,14 @@ import {
   ArrowRight,
   ChartLine,
   Clipboard,
+  ListX,
+  MapPinOff,
   Factory,
   FileBox,
   Files,
   Package,
   Plus,
   ShoppingCart,
-  Trash2,
   X,
 } from "lucide-react";
 import type { StockItem } from "@/lib/planning/types";
@@ -107,6 +123,8 @@ type StockFilter =
   | { kind: "category" | "market"; value: string };
 type AssetTypeFilter = { id: number; name: string };
 type StockSort = "alphabetical" | "totalVolume" | "totalCount";
+/** A destructive action on the complete manual item list, independent of the active type filter. */
+type StockLocationAction = { kind: "clear" | "remove"; location: StockRecord };
 const assetTypeIdParam = "typeId";
 
 const stockSortOptions: Array<{ value: StockSort; label: string }> = [
@@ -166,12 +184,44 @@ function uniqueById<T extends { id: string | number }>(entries: T[]) {
   return [...new Map(entries.map((entry) => [String(entry.id), entry])).values()];
 }
 
-function stockLocationId(location: StockRecord) {
-  if (location.structureId !== null) {
-    const structureId = Number(location.structureId);
-    if (Number.isInteger(structureId)) return structureId;
-  }
-  return location.systemId;
+/**
+ * Persists hydrated stock without saving empty known-structure placeholders over ESI cache.
+ * @param records Hydrated local or authorized ESI rows.
+ * @param previousRecords Records read before hydration while manual editing is disabled.
+ * @param replaceEsi Whether absent cached ESI rows should be removed after an authorized load.
+ * @returns Completion of changed-record writes and authorized cache cleanup.
+ */
+async function persistHydratedStock(
+  records: readonly StockRecord[],
+  previousRecords: readonly StockRecord[],
+  replaceEsi = false,
+): Promise<void> {
+  const previousByLocation = new Map(
+    previousRecords.map((record) => [locationKey(record), record]),
+  );
+  const currentKeys = new Set(records.map((record) => locationKey(record)));
+  await Promise.all([
+    ...records.flatMap((record) => {
+      const previous = previousByLocation.get(locationKey(record));
+      const shouldSave =
+        record !== previous
+        && (
+          record.source === "esi"
+          || record.items.length > 0
+          || (previous !== undefined && previous.source === undefined)
+        );
+      return shouldSave ? [saveStock(record)] : [];
+    }),
+    ...(replaceEsi
+      ? previousRecords
+          .filter(
+            (record) =>
+              (record.source === "esi" || record.source === "marketOrder")
+              && !currentKeys.has(locationKey(record)),
+          )
+          .map((record) => deleteStock(record))
+      : []),
+  ]);
 }
 
 export default function StockPage() {
@@ -186,8 +236,21 @@ export default function StockPage() {
   const [stockSort, setStockSort] = useState<StockSort>("alphabetical");
   const [pasting, setPasting] = useState<StockRecord | null>(null);
   const [isHydratingVolumes, setIsHydratingVolumes] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pendingLocationAction, setPendingLocationAction] = useState<StockLocationAction | null>(
+    null,
+  );
+  const [isLocationActionPending, setIsLocationActionPending] = useState(false);
   const [excludedLocationIds, setExcludedLocationIds] = useState<number[]>([]);
   const excludedLocationIdsRef = useRef<number[]>([]);
+  const pendingManualOperationsRef = useRef<Promise<void> | null>(null);
+
+  /** Tracks all manual mutations so loading waits for completed writes, including failures. */
+  function trackManualOperation(operation: Promise<void>): void {
+    pendingManualOperationsRef.current = Promise
+      .allSettled([pendingManualOperationsRef.current, operation])
+      .then(() => undefined);
+  }
   useEffect(() => {
     const handlePopState = () => {
       const value = Number(new URLSearchParams(window.location.search).get(assetTypeIdParam));
@@ -209,7 +272,7 @@ export default function StockPage() {
   }, []);
 
   async function setLocationIncluded(location: StockRecord, included: boolean) {
-    const locationId = stockLocationId(location);
+    const locationId = stockLocationId(location, knownStructures);
     const nextLocationIds = included
       ? excludedLocationIdsRef.current.filter((id) => id !== locationId)
       : [...new Set([...excludedLocationIdsRef.current, locationId])];
@@ -221,43 +284,58 @@ export default function StockPage() {
   useEffect(() => {
     async function loadPageData(loadEsiStock = true, reloadEsiStock = false) {
       setIsHydratingVolumes(true);
+      setLoadError(null);
       try {
-        const [records, structures, esiResponse, jobsResponse] = await Promise.all([
-          loadStockRecords().catch(() => []),
-          loadStructures().catch(() => []),
-          loadEsiStock
-            ? loadClientAssets(language, reloadEsiStock).then((data) => ({
-                ok: true,
-                json: () => Promise.resolve(data),
-              }))
-            : Promise.resolve({ ok: false, json: () => Promise.resolve({}) }),
+        const sessionRequest = loadClientSession().catch(() => null);
+        await pendingManualOperationsRef.current;
+        const [savedRecords, structures] = await Promise.all([
+          loadStockRecords(),
+          loadStructures(),
+        ]);
+        const manualRecords = mergeKnownStockLocations(
+          savedRecords.filter(
+            (record) => record.source !== "esi" && record.source !== "marketOrder",
+          ),
+          structures,
+        );
+        setKnownStructures(structures);
+        setLocations(manualRecords);
+        const hydratedManualRecords = await hydrateVolumes(manualRecords, language);
+        await persistHydratedStock(hydratedManualRecords, savedRecords);
+        setLocations(hydratedManualRecords);
+        setIsHydratingVolumes(false);
+        const session = await sessionRequest;
+        if (session === null) {
+          setLoadError("ESI connection unavailable. Showing manual assets.");
+        }
+        const isEsiConnected = Boolean(session?.authenticated && session.characters?.length);
+        if (!isEsiConnected || !loadEsiStock) {
+          setJobs(null);
+          return;
+        }
+        setIsHydratingVolumes(true);
+        const [esiData, jobsResponse] = await Promise.all([
+          loadClientAssets(language, reloadEsiStock).catch(() => {
+            setLoadError("Could not load ESI assets. Showing manual assets.");
+            return null;
+          }),
           loadClientJobs().catch((): ClientJobsResponse => ({ jobs: [] })),
         ]);
         setJobs(jobsResponse);
-        const esiData = (await esiResponse.json()) as ClientAssetsResponse;
+        if (esiData === null) return;
+        // A paste started before the loading lock must finish saving before this snapshot is read.
+        await pendingManualOperationsRef.current;
+        const records = await loadStockRecords();
         const filteredEsiData = filterClientAssetsForPlanning(esiData);
-        const esiLocations = esiResponse.ok
-          ? groupClientAssetsByLocation(filteredEsiData)
-              .filter((location) => location.items.length > 0)
-              .map((location) => ({
-                ...location,
-                structureId:
-                  location.locationType === "anchored" ? null : String(location.locationId),
-                structureName:
-                  location.locationType === "anchored" ? "\u00abUndocked\u00bb" : location.name,
-              }))
-          : [];
-        setKnownStructures(structures);
-        const correctedRecords = records.map((record) => {
-          const structure = structures.find((entry) => entry.id === record.structureId);
-          if (!structure) return record;
-          return {
-            ...record,
-            systemId: structure.systemId,
-            systemName: structure.systemName,
-            structureName: structure.name,
-          };
-        });
+        const esiLocations = groupClientAssetsByLocation(filteredEsiData)
+          .filter((location) => location.items.length > 0)
+          .map((location) => ({
+            ...location,
+            structureId: location.locationType === "anchored" ? null : String(location.locationId),
+            structureName:
+              location.locationType === "anchored" ? "\u00abUndocked\u00bb" : location.name,
+          }));
+        const correctedRecords = mergeKnownStockLocations(records, structures);
         const esiRecords = esiLocations.flatMap((location) => {
           const isAnchored = location.locationType === "anchored";
           const knownStructure = isAnchored
@@ -279,17 +357,15 @@ export default function StockPage() {
         const esiKeys = new Set(esiRecords.map((record) => locationKey(record)));
         const isEsiRecord = (record: StockRecord) => record.source === "esi";
         const isMarketOrderRecord = (record: StockRecord) => record.source === "marketOrder";
-        const combinedRecords = esiResponse.ok
-          ? [
-              ...esiRecords,
-              ...correctedRecords.filter(
-                (record) =>
-                  !esiKeys.has(locationKey(record))
-                  && !isEsiRecord(record)
-                  && !isMarketOrderRecord(record),
-              ),
-            ]
-          : correctedRecords;
+        const combinedRecords = [
+          ...esiRecords,
+          ...correctedRecords.filter(
+            (record) =>
+              !esiKeys.has(locationKey(record))
+              && !isEsiRecord(record)
+              && !isMarketOrderRecord(record),
+          ),
+        ];
         const hydratedRecords = await hydrateVolumes(combinedRecords, language);
         const marketOrderQuantities = new Map<number, number>();
         for (const record of hydratedRecords) {
@@ -323,32 +399,12 @@ export default function StockPage() {
             ?? current
           );
         });
-        const previousByLocation = new Map(records.map((record) => [locationKey(record), record]));
-        const currentKeys = new Set(
-          recordsWithMarketQuantities.map((record) => locationKey(record)),
-        );
-        await Promise.all([
-          ...recordsWithMarketQuantities.flatMap((record) => {
-            const previous = previousByLocation.get(locationKey(record));
-            const writes = record !== previous ? [saveStock(record)] : [];
-            if (previous && locationKey(previous) !== locationKey(record)) {
-              writes.push(deleteStock(previous));
-            }
-            return writes;
-          }),
-          ...(esiResponse.ok
-            ? records
-                .filter(
-                  (record) =>
-                    (isEsiRecord(record) || isMarketOrderRecord(record))
-                    && !currentKeys.has(locationKey(record)),
-                )
-                .map((record) => deleteStock(record))
-            : []),
-        ]);
+        await persistHydratedStock(recordsWithMarketQuantities, records, true);
       }
       catch {
-        setLocations([]);
+        setLoadError(
+          "Could not load or save asset locations. Previously loaded assets remain visible.",
+        );
       }
       finally {
         setIsHydratingVolumes(false);
@@ -424,7 +480,7 @@ export default function StockPage() {
       ? location.items
       : location.items.filter((item) => item.typeId === assetTypeFilter.id);
   const visibleLocations = sortedLocations.filter(
-    (location) => itemsForLocation(location).length > 0,
+    (location) => assetTypeFilter === null || itemsForLocation(location).length > 0,
   );
   async function addLocation(location: StockRecord) {
     if (locations.some((current) => locationKey(current) === locationKey(location))) {
@@ -448,12 +504,26 @@ export default function StockPage() {
     setPasting(null);
   }
 
-  async function removeLocation(location: StockRecord) {
-    const confirmed = window.confirm(
-      `Remove asset location "${location.structureName}" in ${location.systemName}? All assets held there will be deleted.`,
+  /** Clears the complete manual item list while retaining the nominated location. */
+  async function clearLocationItems(location: StockRecord): Promise<void> {
+    await pendingManualOperationsRef.current;
+    await clearManualStock(location);
+    const clearedLocation: StockRecord = { ...location, items: [] };
+    setLocations((current) =>
+      current.map((entry) =>
+        locationKey(entry) === locationKey(location) ? clearedLocation : entry,
+      ),
     );
-    if (!confirmed) return;
-    await deleteStock(location);
+    setViewing((current) =>
+      current && locationKey(current) === locationKey(location) ? clearedLocation : current,
+    );
+  }
+
+  /** Removes a station or system nomination and its manual items, never a known structure. */
+  async function removeLocation(location: StockRecord): Promise<void> {
+    if (isKnownStructureLocation(location, knownStructures)) return;
+    await pendingManualOperationsRef.current;
+    await deleteManualStock(location);
     setLocations((current) =>
       current.filter((entry) => locationKey(entry) !== locationKey(location)),
     );
@@ -463,6 +533,53 @@ export default function StockPage() {
     setPasting((current) =>
       current && locationKey(current) === locationKey(location) ? null : current,
     );
+  }
+
+  /** Applies the confirmed operation and keeps the dialog open until its storage write completes. */
+  function confirmLocationAction(): void {
+    if (!pendingLocationAction || isLocationActionPending || isHydratingVolumes) return;
+    const currentLocation = locations.find(
+      (location) => locationKey(location) === locationKey(pendingLocationAction.location),
+    );
+    if (
+      !currentLocation
+      || currentLocation.source !== undefined
+      || (
+        pendingLocationAction.kind === "remove"
+        && isKnownStructureLocation(currentLocation, knownStructures)
+      )
+    ) {
+      setPendingLocationAction(null);
+      toast.add({
+        description: "This location is no longer available for that manual action.",
+        type: "error",
+      });
+      return;
+    }
+    setIsLocationActionPending(true);
+    const operation =
+      pendingLocationAction.kind === "clear"
+        ? clearLocationItems(currentLocation)
+        : removeLocation(currentLocation);
+    trackManualOperation(operation);
+    void operation
+      .then(
+        () => {
+          setPendingLocationAction(null);
+        },
+        () => {
+          toast.add({
+            description:
+              pendingLocationAction.kind === "clear"
+                ? "Could not clear this item list."
+                : "Could not remove this asset location.",
+            type: "error",
+          });
+        },
+      )
+      .finally(() => {
+        setIsLocationActionPending(false);
+      });
   }
 
   function openItems(location: StockRecord, filter: StockFilter = { kind: "all" }) {
@@ -478,17 +595,23 @@ export default function StockPage() {
           <h1>Assets</h1>
           <p className={styles.subtitle}>Track available materials and components by location.</p>
         </div>
-        <button
+        <Button
           type="button"
-          className={styles.importButton}
+          disabled={isHydratingVolumes}
           onClick={() => {
             setIsAddOpen(true);
           }}
         >
-          <Plus aria-hidden="true" />
+          <Plus data-icon="inline-start" />
           Add location
-        </button>
+        </Button>
       </div>
+      {loadError && (
+        <Alert>
+          <AlertTitle>Assets unavailable</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      )}
       <section className={styles.panel}>
         <div className={styles.panelHeader}>
           <div>
@@ -562,7 +685,9 @@ export default function StockPage() {
         {locations.length === 0 ? (
           <Empty className={styles.emptyBuildList}>
             <EmptyDescription>
-              No asset locations yet. Add a location to begin tracking items.
+              {isHydratingVolumes
+                ? "Loading asset locations..."
+                : "No asset locations yet. Add a location to begin tracking items."}
             </EmptyDescription>
           </Empty>
         ) : visibleLocations.length === 0 ? (
@@ -576,20 +701,23 @@ export default function StockPage() {
                 <StockLocationCard
                   key={locationKey(location)}
                   location={location}
+                  locationId={stockLocationId(location, knownStructures)}
                   items={itemsForLocation(location)}
                   isVolumesLoading={isHydratingVolumes}
-                  isIncluded={!excludedLocationIds.includes(stockLocationId(location))}
+                  isReadOnly={isHydratingVolumes}
+                  canRemoveLocation={!isKnownStructureLocation(location, knownStructures)}
+                  isIncluded={
+                    !excludedLocationIds.includes(stockLocationId(location, knownStructures))
+                  }
                   onView={openItems}
                   onPaste={() => {
                     setPasting(location);
                   }}
+                  onClearItems={() => {
+                    setPendingLocationAction({ kind: "clear", location });
+                  }}
                   onRemove={() => {
-                    void removeLocation(location).catch(() => {
-                      toast.add({
-                        description: "Could not remove this asset location.",
-                        type: "error",
-                      });
-                    });
+                    setPendingLocationAction({ kind: "remove", location });
                   }}
                   onIncludeChange={(included) => void setLocationIncluded(location, included)}
                 />
@@ -598,16 +726,52 @@ export default function StockPage() {
           </div>
         )}
       </section>
+      <AlertDialog
+        open={pendingLocationAction !== null}
+        onOpenChange={(open) => {
+          if (!open && !isLocationActionPending) setPendingLocationAction(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingLocationAction?.kind === "clear" ? "Clear all items?" : "Remove location?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingLocationAction?.kind === "clear"
+                ? `Delete all manual items at "${pendingLocationAction.location.structureName}" in ${pendingLocationAction.location.systemName}. The location will be kept.`
+                : `Remove "${pendingLocationAction?.location.structureName ?? "this location"}" and its manual item list. This cannot be undone.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isLocationActionPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={isHydratingVolumes || isLocationActionPending}
+              onClick={confirmLocationAction}
+            >
+              {isLocationActionPending
+                ? "Updating..."
+                : pendingLocationAction?.kind === "clear"
+                  ? "Clear items"
+                  : "Remove location"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {isAddOpen && (
         <AddLocationModal
           language={language}
+          isReadOnly={isHydratingVolumes}
           knownStructures={knownStructures}
           existingLocations={locations}
           onCancel={() => {
             setIsAddOpen(false);
           }}
           onAdd={(location) => {
-            void addLocation(location).catch(() => {
+            const operation = addLocation(location);
+            trackManualOperation(operation);
+            void operation.catch(() => {
               toast.add({ description: "Could not add this asset location.", type: "error" });
             });
           }}
@@ -616,6 +780,7 @@ export default function StockPage() {
       {viewing && (
         <ViewItemsModal
           location={viewing}
+          locationId={stockLocationId(viewing, knownStructures)}
           jobs={jobs}
           filter={viewingFilter}
           assetTypeFilter={assetTypeFilter}
@@ -633,14 +798,12 @@ export default function StockPage() {
         <StockPasteModal
           language={language}
           location={pasting}
+          isReadOnly={isHydratingVolumes}
           onCancel={() => {
             setPasting(null);
           }}
-          onImport={(items) => {
-            void updateLocation({ ...pasting, items }).catch(() => {
-              toast.add({ description: "Could not save pasted assets.", type: "error" });
-            });
-          }}
+          onPending={trackManualOperation}
+          onImport={(items) => updateLocation({ ...pasting, items })}
         />
       )}
     </>
@@ -649,12 +812,14 @@ export default function StockPage() {
 
 function AddLocationModal({
   language,
+  isReadOnly,
   knownStructures,
   existingLocations,
   onCancel,
   onAdd,
 }: {
   language: SdeLanguage;
+  isReadOnly: boolean;
   knownStructures: KnownStructure[];
   existingLocations: StockRecord[];
   onCancel: () => void;
@@ -672,7 +837,10 @@ function AddLocationModal({
     const controller = new AbortController();
     const localStructures = knownStructures
       .filter((structure) => structure.systemId === system.id)
-      .map((structure) => ({ id: structure.id, name: structure.name }));
+      .map((structure) => ({
+        id: String(structure.esiStructureId ?? structure.id),
+        name: structure.name,
+      }));
     fetch(
       `/api/reference/structures?systemId=${system.id}&language=${language}`,
       {
@@ -853,7 +1021,7 @@ function AddLocationModal({
           <Button type="button" variant="outline" onClick={onCancel}>
             Cancel
           </Button>
-          <Button type="submit">
+          <Button type="submit" disabled={isReadOnly}>
             Add location
             <ArrowRight data-icon="inline-end" />
           </Button>
@@ -871,20 +1039,28 @@ const stockCategories = [
 
 function StockLocationCard({
   location,
+  locationId,
   items,
   isVolumesLoading,
+  isReadOnly,
+  canRemoveLocation,
   isIncluded,
   onView,
   onPaste,
+  onClearItems,
   onRemove,
   onIncludeChange,
 }: {
   location: StockRecord;
+  locationId: number;
   items: StockItem[];
   isVolumesLoading: boolean;
+  isReadOnly: boolean;
+  canRemoveLocation: boolean;
   isIncluded: boolean;
   onView: (location: StockRecord, filter?: StockFilter) => void;
   onPaste: () => void;
+  onClearItems: () => void;
   onRemove: () => void;
   onIncludeChange: (included: boolean) => void;
 }) {
@@ -936,42 +1112,60 @@ function StockLocationCard({
   ].filter((metric) => metric.count > 0);
   return (
     <article className={styles.stockCard}>
-      <div className={styles.stockCardHeading}>
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-4">
+        <div className="max-w-full min-w-0">
           <p className={styles.panelKicker}>{location.systemName}</p>
-          <h3>{location.structureName}</h3>
+          <h3 className="wrap-break-word">{location.structureName}</h3>
         </div>
         <div className="ml-auto flex items-center gap-2 font-mono text-xs whitespace-nowrap text-foreground">
-          <Label htmlFor={`include-location-${stockLocationId(location)}`}>Include Location</Label>
+          <Label htmlFor={`include-location-${locationId}`}>Include Location</Label>
           <Switch
-            id={`include-location-${stockLocationId(location)}`}
+            id={`include-location-${locationId}`}
             aria-label={`Include ${location.structureName}`}
             checked={isIncluded}
             onCheckedChange={onIncludeChange}
           />
         </div>
         {location.source !== "esi" && location.source !== "marketOrder" && (
-          <div className={styles.stockCardActions}>
-            <button
+          <div className="flex flex-wrap gap-2">
+            <Button
               type="button"
-              className={`actionButton ${styles.stockPasteButton}`}
+              variant="outline"
+              size="sm"
+              disabled={isReadOnly}
               aria-label={`Paste items at ${location.structureName}`}
               title="Paste items"
               onClick={onPaste}
             >
-              <Clipboard aria-hidden="true" />
+              <Clipboard data-icon="inline-start" />
               <span>Paste</span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className={`actionButton ${styles.stockRemoveButton}`}
-              aria-label={`Remove assets at ${location.structureName}`}
-              title="Remove asset location"
-              onClick={onRemove}
+              variant="outline"
+              size="sm"
+              disabled={isReadOnly || location.items.length === 0}
+              aria-label={`Clear all items at ${location.structureName}`}
+              title="Clear items and keep this location"
+              onClick={onClearItems}
             >
-              <Trash2 aria-hidden="true" />
-              <span>Remove</span>
-            </button>
+              <ListX data-icon="inline-start" />
+              <span>Clear items</span>
+            </Button>
+            {canRemoveLocation && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isReadOnly}
+                aria-label={`Remove location ${location.structureName}`}
+                title="Remove this location and its manual items"
+                onClick={onRemove}
+              >
+                <MapPinOff data-icon="inline-start" />
+                <span>Remove location</span>
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -1062,6 +1256,7 @@ type StockTypeBucket = {
 
 function ViewItemsModal({
   location,
+  locationId,
   jobs,
   filter,
   assetTypeFilter,
@@ -1070,6 +1265,7 @@ function ViewItemsModal({
   onCancel,
 }: {
   location: StockRecord;
+  locationId: number;
   jobs: ClientJobsResponse | null;
   filter: StockFilter;
   assetTypeFilter: AssetTypeFilter | null;
@@ -1255,7 +1451,7 @@ function ViewItemsModal({
               const isBlueprint = isBlueprintStockItem(item);
               const isReaction = item.category === "reactionformula";
               const nextProductionJobMinutes = getIndustryJobMinutesUntil(
-                getNextIndustryJobEndTime(item.typeId, jobs, stockLocationId(location)),
+                getNextIndustryJobEndTime(item.typeId, jobs, locationId),
               );
               const productionLabel = `${productionQuantity.toLocaleString()} in production${nextIndustryJobDetail(nextProductionJobMinutes)}`;
               return (
@@ -1367,13 +1563,17 @@ function ViewItemsModal({
 function StockPasteModal({
   location,
   language,
+  isReadOnly,
   onCancel,
+  onPending,
   onImport,
 }: {
   location: StockRecord;
   language: SdeLanguage;
+  isReadOnly: boolean;
   onCancel: () => void;
-  onImport: (items: StockItem[]) => void;
+  onPending: (operation: Promise<void>) => void;
+  onImport: (items: StockItem[]) => Promise<void>;
 }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"replace" | "add">("add");
@@ -1425,7 +1625,7 @@ function StockPasteModal({
           assemblyLineGroup: item.assemblyLineGroup,
         }));
         const normalized = mergeItems([], imported);
-        onImport(mode === "replace" ? normalized : mergeItems(location.items, normalized));
+        await onImport(mode === "replace" ? normalized : mergeItems(location.items, normalized));
       }
     }
     catch (resolveError) {
@@ -1450,7 +1650,15 @@ function StockPasteModal({
     >
       <DialogContent
         className={styles.importModal}
-        render={<form onSubmit={(event) => void resolveItems(event)} />}
+        render={
+          <form
+            onSubmit={(event) => {
+              const operation = resolveItems(event);
+              onPending(operation);
+              void operation;
+            }}
+          />
+        }
       >
         <DialogHeader>
           <DialogTitle>Paste items</DialogTitle>
@@ -1515,7 +1723,7 @@ function StockPasteModal({
           <Button type="button" variant="outline" onClick={onCancel}>
             Cancel
           </Button>
-          <Button type="submit" disabled={isResolving || text.trim().length === 0}>
+          <Button type="submit" disabled={isReadOnly || isResolving || text.trim().length === 0}>
             {isResolving ? "Checking list..." : "Save items"}
             <ArrowRight data-icon="inline-end" />
           </Button>

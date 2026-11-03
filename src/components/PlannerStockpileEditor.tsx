@@ -29,15 +29,6 @@ import {
   ComboboxList,
   useComboboxAnchor,
 } from "@/components/ui/combobox";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -142,18 +133,23 @@ function LocationCombobox({
   const groupedOptions = [
     { kind: "structure" as const, label: "Structures" },
     { kind: "station" as const, label: "Stations" },
-  ].map((group) => ({
-    ...group,
-    options: filteredOptions.filter((location) => location.kind === group.kind),
-  }));
+  ]
+    .map((group) => ({
+      ...group,
+      options: filteredOptions.filter((location) => location.kind === group.kind).slice(0, 50),
+    }))
+    .filter((group) => group.options.length > 0);
 
   return (
     <div ref={anchor} className="w-full">
       <Combobox
-        items={filteredOptions}
+        items={groupedOptions.flatMap((group) => group.options)}
+        filter={null}
+        value={selected ?? null}
+        isItemEqualToValue={(item, value) => item.locationId === value.locationId}
         open={isOpen}
         itemToStringLabel={(location: ActivityLocationOption) => location.name}
-        inputValue={query}
+        inputValue={isOpen ? query : (selected?.name ?? "")}
         onOpenChange={setIsOpen}
         onInputValueChange={(value, eventDetails) => {
           if (eventDetails.reason !== "input-change") {
@@ -220,6 +216,8 @@ type PlannerStockpileDialogProps = {
 type PlannerStockpileDetailsDialogProps = PlannerStockpileDialogProps & {
   activityLocations: ActivityLocationOption[];
   stockLocations: StockLocationOption[];
+  locationsLoading?: boolean;
+  locationsError?: string | null;
   productionGroups: ProductionGroupOption[];
   onAutoAssign: (stockpile: ClientPlanStockpile) => Partial<Record<ProductionGroupKey, number>>;
 };
@@ -288,6 +286,8 @@ function StockpileDetailsContent({
   stockLocations,
   productionGroups,
   error,
+  locationsLoading,
+  locationsError,
   onChange,
 }: {
   draft: ClientPlanStockpile;
@@ -295,6 +295,8 @@ function StockpileDetailsContent({
   stockLocations: StockLocationOption[];
   productionGroups: ProductionGroupOption[];
   error: string;
+  locationsLoading: boolean;
+  locationsError: string | null;
   onChange: (stockpile: ClientPlanStockpile) => void;
 }) {
   function selectStockLocation(locationId: number) {
@@ -321,6 +323,23 @@ function StockpileDetailsContent({
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
+      {locationsLoading && <Spinner aria-label="Loading locations" />}
+      {locationsError && (
+        <Alert variant="destructive">
+          <AlertDescription>{locationsError}</AlertDescription>
+        </Alert>
+      )}
+      {!locationsLoading && !locationsError && stockLocations.length === 0 && (
+        <Alert>
+          <AlertDescription>
+            No SDE stations or saved structures are available.{" "}
+            <a className="underline" href="/structures">
+              Configure a structure
+            </a>
+            .
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Label className="flex min-w-0 flex-col gap-2">
           <span className="text-xs font-medium uppercase">Stockpile name</span>
@@ -393,9 +412,6 @@ function StockpileDetailsContent({
           <div className="grid min-w-0 gap-x-3 gap-y-8 sm:grid-cols-2">
             {productionGroups.map((group) => {
               const selectedId = draft.groupAssignments?.[group.key];
-              const selected = group.facilities.find(
-                (facility) => facility.locationId === selectedId,
-              );
               const defaultFacility = activityLocations.find(
                 (facility) =>
                   facility.locationId
@@ -404,25 +420,23 @@ function StockpileDetailsContent({
                   ],
               );
               const materialPercentage =
-                selected?.materialPercentage
-                ?? group.facilities.find(
-                  (facility) => facility.locationId === defaultFacility?.locationId,
-                )?.materialPercentage
-                ?? 0;
-              const sortedFacilities = [...group.facilities].sort(
-                (left, right) =>
-                  left.materialPercentage - right.materialPercentage
-                  || left.name.localeCompare(right.name),
+                group.facilities.find(
+                  (facility) => facility.locationId === (selectedId ?? defaultFacility?.locationId),
+                )?.materialPercentage ?? 0;
+              const groupLocations = new Map(
+                activityLocations
+                  .filter((location) => location.kind === "station")
+                  .map((location) => [location.locationId, location]),
               );
-              const groupedFacilities = [
-                { kind: "structure" as const, label: "Structures" },
-                { kind: "station" as const, label: "Stations" },
-              ].map((facilityGroup) => ({
-                ...facilityGroup,
-                facilities: sortedFacilities.filter(
-                  (facility) => facility.kind === facilityGroup.kind,
-                ),
-              }));
+              for (const facility of group.facilities) {
+                groupLocations.set(
+                  facility.locationId,
+                  {
+                    ...facility,
+                    baseManufacturingMe: facility.materialPercentage,
+                  },
+                );
+              }
               return (
                 <div className="flex min-w-0 flex-col gap-2" key={group.key}>
                   <span className="flex items-center justify-between gap-2 text-xs font-medium uppercase">
@@ -432,41 +446,35 @@ function StockpileDetailsContent({
                       {materialPercentage.toFixed(1)}%
                     </span>
                   </span>
-                  <Select
-                    value={selectedId === undefined ? "default" : String(selectedId)}
-                    onValueChange={(value) => {
-                      selectGroupFacility(group.key, value);
-                    }}
-                    disabled={group.facilities.length === 0}
-                    items={[
-                      { value: "default", label: "Use manufacturing default" },
-                      ...sortedFacilities.map((facility) => ({
-                        value: String(facility.locationId),
-                        label: `${facility.name} (ME ${facility.materialPercentage > 0 ? "+" : ""}${facility.materialPercentage.toFixed(1)}%)`,
-                      })),
-                    ]}
-                  >
-                    <SelectTrigger className="w-full" aria-label={`${group.label} facility`}>
-                      <SelectValue placeholder="Use manufacturing default" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="default">Use manufacturing default</SelectItem>
-                      {groupedFacilities.map((facilityGroup) => (
-                        <SelectGroup key={facilityGroup.kind}>
-                          <SelectLabel>{facilityGroup.label}</SelectLabel>
-                          {facilityGroup.facilities.map((facility) => (
-                            <SelectItem
-                              value={String(facility.locationId)}
-                              key={`${group.key}-${facility.locationId}`}
-                            >
-                              {facility.name} (ME {facility.materialPercentage > 0 ? "+" : ""}
-                              {facility.materialPercentage.toFixed(1)}%)
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <LocationCombobox
+                      label={`${group.label} facility`}
+                      options={[...groupLocations.values()]}
+                      selected={groupLocations.get(selectedId ?? defaultFacility?.locationId ?? 0)}
+                      bonus="manufacturing"
+                      onSelect={(locationId) => {
+                        selectGroupFacility(group.key, String(locationId));
+                      }}
+                    />
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Use ${group.activity === "reaction" ? "reaction" : "manufacturing"} default for ${group.label}`}
+                            disabled={selectedId === undefined}
+                            onClick={() => {
+                              selectGroupFacility(group.key, null);
+                            }}
+                          />
+                        }
+                      >
+                        <ListRestart />
+                      </TooltipTrigger>
+                      <TooltipContent>Use activity default</TooltipContent>
+                    </Tooltip>
+                  </div>
                 </div>
               );
             })}
@@ -859,7 +867,7 @@ function PlannerStockpileDialogLayout({
         title={title}
         description={description}
         drawerFooterContent={
-          <DrawerFooter className="flex-row justify-between sm:justify-between!">
+          <DrawerFooter className="flex-row flex-wrap justify-between sm:justify-between!">
             {actionButtons}
             {standardFooterActions}
           </DrawerFooter>
@@ -883,6 +891,8 @@ export function PlannerStockpileDetailsDialog({
   open,
   activityLocations,
   stockLocations,
+  locationsLoading = false,
+  locationsError = null,
   productionGroups,
   onAutoAssign,
   onOpenChange,
@@ -894,9 +904,22 @@ export function PlannerStockpileDetailsDialog({
   if (!open || !draft) return null;
   const currentDraft = draft;
 
+  /** Saves only stockpiles whose destination and activity locations are explicitly available. */
   function saveDraft() {
     if (!currentDraft.name.trim()) {
       setError("Give this stock destination a name.");
+      return;
+    }
+    if (!stockLocations.some((location) => location.locationId === currentDraft.locations.stock)) {
+      setError("Select a stockpile end destination from the available locations.");
+      return;
+    }
+    const missingActivity = activityLocationFields.find(
+      ({ key }) =>
+        !activityLocations.some((location) => location.locationId === currentDraft.locations[key]),
+    );
+    if (missingActivity) {
+      setError(`Select a ${missingActivity.label.toLocaleLowerCase()}.`);
       return;
     }
     setError("");
@@ -910,6 +933,8 @@ export function PlannerStockpileDetailsDialog({
       stockLocations={stockLocations}
       productionGroups={productionGroups}
       error={error}
+      locationsLoading={locationsLoading}
+      locationsError={locationsError}
       onChange={setDraft}
     />
   );
@@ -921,6 +946,12 @@ export function PlannerStockpileDetailsDialog({
       title={stockpile ? "Edit stockpile details" : "Add stockpile details"}
       description="Set the name and stations for this stockpile."
       content={content}
+      saveDisabled={
+        locationsLoading
+        || locationsError !== null
+        || stockLocations.length === 0
+        || activityLocations.length === 0
+      }
       onAuto={() => {
         setDraft((current) =>
           current ? { ...current, groupAssignments: onAutoAssign(current) } : current,

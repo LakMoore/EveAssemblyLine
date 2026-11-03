@@ -172,6 +172,8 @@ export interface SimulationPolicyV1 {
 /** Additive controls for the versioned simulator request. */
 export interface SimulationOptionsV1 {
   version: 1;
+  /** Disable character-slot allocation without disabling demand and inventory simulation. */
+  schedulingEnabled?: boolean;
   simulateSurplus: boolean;
   blockInterStockpileHauling: boolean;
   maxReactionJobDurationHours: number;
@@ -565,6 +567,8 @@ export interface SimulationResultV2 {
     generatedAt: string;
     sdeRevision: string;
     normalizedInputHash: string;
+    /** Absent on older saved results, which always attempted scheduling. */
+    schedulingEnabled?: boolean;
     warningCount: number;
     invariantViolationCount: number;
     unresolvedAssetCount: number;

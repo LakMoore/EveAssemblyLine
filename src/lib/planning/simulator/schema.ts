@@ -19,6 +19,7 @@ const defaultSimulationPolicy = {
 } as const;
 const defaultSimulationOptions = {
   version: 1 as const,
+  schedulingEnabled: true,
   simulateSurplus: false,
   blockInterStockpileHauling: false,
   maxReactionJobDurationHours: 24,
@@ -202,6 +203,7 @@ const facilityBonusSchema = z.object({
 const simulationSchema = z
   .object({
     version: z.literal(1).default(1),
+    schedulingEnabled: z.boolean().default(true),
     simulateSurplus: z.boolean().default(false),
     blockInterStockpileHauling: z.boolean().default(false),
     maxReactionJobDurationHours: z.number().int().min(1).max(8760).default(24),

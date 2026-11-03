@@ -56,6 +56,24 @@ export default function PlannerSkillsTab({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      <section className="flex min-w-0 flex-col gap-2">
+        <h3 className="text-sm font-medium">Required skills</h3>
+        {requirements.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No skills required.</p>
+        ) : (
+          <ul className="divide-y">
+            {requirements.map((skill) => (
+              <li
+                key={skill.skillId}
+                className="flex min-w-0 items-center justify-between gap-4 py-2 text-sm"
+              >
+                <span className="min-w-0 wrap-break-word">{skill.name}</span>
+                <span className="shrink-0 font-mono">Level {skill.requiredLevel}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       <section className="grid gap-3 border-b pb-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
         <div className="flex min-w-0 flex-col gap-1">
           <h3 className="text-sm font-medium">Character skill readiness</h3>

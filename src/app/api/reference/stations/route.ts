@@ -8,13 +8,19 @@ import {
   searchMarketStations,
 } from "@/lib/market/stations.server";
 import { isSdeLanguage, type SdeLanguage } from "@/lib/reference/languages";
+import { getStationLocations } from "@/lib/reference/stations.server";
 
 const stationQuerySchema = z
   .object({
     stationId: z.coerce.number().int().positive().optional(),
     query: z.string().trim().min(2).max(100).optional(),
+    catalogue: z.literal("true").optional(),
   })
-  .refine((value) => (value.stationId === undefined) !== (value.query === undefined));
+  .refine(
+    (value) =>
+      [value.stationId, value.query, value.catalogue].filter((entry) => entry !== undefined).length
+      === 1,
+  );
 
 /** Searches market locations or resolves one location for the Signals settings editor. */
 export async function GET(request: Request) {
@@ -22,15 +28,30 @@ export async function GET(request: Request) {
   const parsed = stationQuerySchema.safeParse({
     stationId: url.searchParams.get("stationId") ?? undefined,
     query: url.searchParams.get("query") ?? undefined,
+    catalogue: url.searchParams.get("catalogue") ?? undefined,
   });
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Provide a station ID or at least two characters of a station name." },
+      {
+        error:
+          "Provide a station ID, a station name query, or catalogue=true, but not multiple modes.",
+      },
       { status: 400 },
     );
   }
   const requestedLanguage = url.searchParams.get("language");
   const language: SdeLanguage = isSdeLanguage(requestedLanguage) ? requestedLanguage : "en";
+  if (parsed.data.catalogue === "true") {
+    try {
+      return NextResponse.json({ items: await getStationLocations(language) });
+    }
+    catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "SDE stations are unavailable." },
+        { status: 503 },
+      );
+    }
+  }
   try {
     const session = await getSessionFromRequest(request);
     const characterIds = session ? await getSessionCharacterIds(session) : [];

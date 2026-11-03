@@ -10,11 +10,13 @@ import type { KnownStructure, PlannerSettings } from "@/lib/planning/preferences
 import type { SdeLanguage } from "@/lib/reference/languages";
 import { expandStockpileItems } from "@/lib/planning/stockpileFittings";
 import { facilitySettingsName } from "@/lib/planning/facilities";
+import { formatLocationName } from "@/lib/reference/locationName";
 import type { SimulationAsset, SimulationIndustryOutputMarker } from "./types";
 import { filterSimulationAssetsByTakeAccess, prepareSimulationAssets } from "./requestAssets";
 import {
   createSimulationCharacterProfiles,
   createSimulationSlotMap,
+  hasUsableSimulationCharacterSnapshots,
   simulationTimeMultipliers,
 } from "./requestProfiles";
 
@@ -52,6 +54,8 @@ export type PlannerSimulationRequestBase = {
   haulExclusions: readonly PlanHaulExclusion[];
   planningCharacterId?: number;
   jobs: ClientJobsResponse | null;
+  /** Scheduling eligibility is independent of whether inventory is included. */
+  schedulingEnabled?: boolean;
 };
 
 /** Combines planner, cached asset, and saved structure facilities without duplicate locations. */
@@ -60,6 +64,7 @@ export function getSharedLocationOptions(
   cachedAssetLocations: readonly StockLocationOption[],
   knownStructures: readonly KnownStructure[],
 ): ActivityLocationOption[] {
+  const seenLocationIds = new Set<number>();
   return [
     ...locationOptions.map((location) => ({
       locationId: location.locationId,
@@ -87,10 +92,17 @@ export function getSharedLocationOptions(
             },
           ];
     }),
-  ].filter(
-    (location, index, allLocations) =>
-      allLocations.findIndex((candidate) => candidate.locationId === location.locationId) === index,
-  );
+  ]
+    .filter((location) => {
+      if (seenLocationIds.has(location.locationId)) return false;
+      seenLocationIds.add(location.locationId);
+      return true;
+    })
+    .map((location) =>
+      location.kind === "structure"
+        ? { ...location, name: formatLocationName(location.systemName, location.name) }
+        : location,
+    );
 }
 
 /** Boolean simulator settings that are cheap to message separately to the worker. */
@@ -231,6 +243,22 @@ export function createPlannerSimulationRequest(
     input.cachedAssetLocations,
     input.knownStructures,
   );
+  // Catalogue choices are not plan inputs: only referenced locations need facility profiles.
+  const usedLocationIds = new Set(
+    populatedStockpiles.flatMap((stockpile) => [
+      stockpile.locations.stock,
+      stockpile.locations.manufacturing,
+      stockpile.locations.reactions,
+      stockpile.locations.reprocessing,
+      stockpile.locations.copying,
+      stockpile.locations.invention,
+      ...Object.values<number>(stockpile.groupAssignments ?? {}),
+    ]),
+  );
+  for (const item of requestStock) {
+    const locationId = item.rootLocationId ?? item.sourceLocationId ?? item.locationId;
+    if (locationId !== undefined) usedLocationIds.add(locationId);
+  }
 
   return {
     language: input.language,
@@ -245,7 +273,7 @@ export function createPlannerSimulationRequest(
       })),
     })),
     facilityProfiles: sharedLocationOptions.flatMap((location) => {
-      if (location.systemId === undefined) return [];
+      if (location.systemId === undefined || !usedLocationIds.has(location.locationId)) return [];
       const facility = input.locationOptions.find(
         (candidate) => candidate.locationId === location.locationId,
       );
@@ -279,11 +307,17 @@ export function createPlannerSimulationRequest(
     },
     simulation: {
       version: 1,
+      schedulingEnabled:
+        input.schedulingEnabled
+        ?? hasUsableSimulationCharacterSnapshots(input.characterStatuses, input.jobs?.slotUsage),
       simulateSurplus: input.simulateSurplus,
       blockInterStockpileHauling: !input.allowInterStockpileHauling,
       maxReactionJobDurationHours: input.settings.maxReactionJobDurationHours,
       characters: createSimulationCharacterProfiles(input.characterStatuses),
-      slots: createSimulationSlotMap(input.characterStatuses, input.jobs),
+      slots:
+        input.schedulingEnabled === false
+          ? []
+          : createSimulationSlotMap(input.characterStatuses, input.jobs),
     },
   };
 }

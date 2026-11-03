@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Atom,
+  BadgeDollarSign,
   ChartLine,
   Boxes,
   Brain,
@@ -80,6 +81,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { toast } from "@/components/ui/toast";
 import type { ClientCharacterStatus, ClientJobsResponse } from "@/lib/client/requestCache";
 import { getAvailableSlotCount } from "@/lib/client/slotUsage";
+import { hasUsableSimulationCharacterSnapshots } from "@/lib/planning/simulator/requestProfiles";
 import {
   getSimulationFingerprintStatus,
   subscribeToSimulationFingerprintStatus,
@@ -3438,6 +3440,7 @@ function SimulationActivityTab({
   onOpenGroupChange,
   instanceId,
   readOnly,
+  showScheduling,
 }: {
   tab: "react" | "manufacture";
   jobs: SimulationIndustryJob[];
@@ -3461,6 +3464,7 @@ function SimulationActivityTab({
   onOpenGroupChange: (groupKey: string, open: boolean) => void;
   instanceId: string;
   readOnly: boolean;
+  showScheduling: boolean;
 }) {
   const activityLabel = tab === "react" ? "reaction" : "manufacturing";
   const [manufacturingRunDisplay, setManufacturingRunDisplay] = useState<
@@ -3536,27 +3540,29 @@ function SimulationActivityTab({
   );
   const schedules = useMemo(
     () =>
-      effectiveSolveMode === "schedule"
-        ? scheduledSimulationActivity(jobs, enabledJobIds)
-        : solveSimulationActivity(
-            jobs,
-            availableSlots,
-            effectiveSolveMode,
-            Number(targetTime),
-            enabledJobIds,
-            slotGroups,
-            {
-              ...(reactionFormulaCounts?.availabilityKnown
-                ? {
-                    availableReactionFormulaCountsByLocationAndType:
-                      reactionFormulaCounts.availableByLocationAndType,
-                  }
-                : {}),
-              protectReactionMaterialBonus: tab === "react" && protectReactionMaterialBonus,
-              reactionMaterialBonusesByLocation,
-              ...(locationSystemIdsById ? { locationSystemIdsById } : {}),
-            },
-          ),
+      !showScheduling
+        ? new Map<string, ClientSimulationSchedule>()
+        : effectiveSolveMode === "schedule"
+          ? scheduledSimulationActivity(jobs, enabledJobIds)
+          : solveSimulationActivity(
+              jobs,
+              availableSlots,
+              effectiveSolveMode,
+              Number(targetTime),
+              enabledJobIds,
+              slotGroups,
+              {
+                ...(reactionFormulaCounts?.availabilityKnown
+                  ? {
+                      availableReactionFormulaCountsByLocationAndType:
+                        reactionFormulaCounts.availableByLocationAndType,
+                    }
+                  : {}),
+                protectReactionMaterialBonus: tab === "react" && protectReactionMaterialBonus,
+                reactionMaterialBonusesByLocation,
+                ...(locationSystemIdsById ? { locationSystemIdsById } : {}),
+              },
+            ),
     [
       availableSlots,
       effectiveSolveMode,
@@ -3569,6 +3575,7 @@ function SimulationActivityTab({
       slotGroups,
       tab,
       targetTime,
+      showScheduling,
     ],
   );
   const metricJobs = locationSystemIdsById
@@ -3646,6 +3653,94 @@ function SimulationActivityTab({
       setTargetTime(String(convertSimulationTargetTime(Number(targetTime), solveMode, nextMode)));
     }
     setSolveMode(nextMode);
+  }
+
+  if (!showScheduling) {
+    return (
+      <SimulationResultsTab hasResults={jobs.length > 0}>
+        <SimulationLocationResultGroups
+          tab={tab}
+          items={presentationGroups}
+          locationNamesById={locationNamesById}
+          openGroups={openGroups}
+          onOpenGroupChange={onOpenGroupChange}
+          getRowKey={(group) => group.groupKey}
+          getGroupAction={(locationId, groups) => ({
+            onCopyGroup: () =>
+              void copyEntries(
+                groups.flatMap((group) => group.jobs),
+                locationId,
+              ),
+            copyLabel:
+              groupCopyStatus?.locationId === locationId
+                ? groupCopyStatus.label
+                : "Copy location list",
+          })}
+          getAvatar={(group) => ({
+            typeId: group.productTypeId,
+            name: group.productName,
+            imageVariation: "icon",
+          })}
+          renderRow={(group) => {
+            const blueprintCounts =
+              tab === "manufacture"
+                ? simulationManufacturingBlueprintCounts(group, stock, visibleBlueprintStock)
+                : undefined;
+            const formulaCounts = simulationReactionFormulaCountsForGroup(
+              group,
+              reactionFormulaCounts,
+            );
+            return (
+              <SimulationSimpleJobRow
+                rowKey={group.groupKey}
+                typeId={group.productTypeId}
+                name={group.productName}
+                wideBreakpoint="md"
+                subline={`${group.jobs.length} ${group.jobs.length === 1 ? "job" : "jobs"}`}
+                summary={
+                  <span className="flex flex-wrap items-center justify-end gap-3">
+                    <SimulationJobInputsResponsive
+                      job={group.jobs[0]}
+                      jobs={group.jobs}
+                      allJobs={allJobs}
+                      reprocessingSourceKeys={reprocessingSourceKeys}
+                      onOpenPlan={controls.onOpenPlan}
+                      onOpenBuy={controls.onOpenBuy}
+                      onOpenReprocessing={controls.onOpenReprocessing}
+                    />
+                    {blueprintCounts ? (
+                      <span>
+                        {quantity(blueprintCounts.availableBpos)} /{" "}
+                        {quantity(blueprintCounts.visibleBpos)} BPO ·{" "}
+                        {quantity(blueprintCounts.availableBpcRuns)} BPC runs
+                      </span>
+                    ) : formulaCounts.available === undefined ? null : (
+                      <span>
+                        {quantity(formulaCounts.available)} / {quantity(formulaCounts.visible)}{" "}
+                        formulas
+                      </span>
+                    )}
+                    <span>
+                      <CopyableNumber
+                        value={group.quantities.installableRuns}
+                        copyLabel="Installable runs"
+                      />
+                      {" / "}
+                      <CopyableNumber
+                        value={group.quantities.totalRuns}
+                        copyLabel="Total runs"
+                        suffix=" runs"
+                      />
+                    </span>
+                  </span>
+                }
+                controls={controls}
+              />
+            );
+          }}
+        />
+      </SimulationResultsTab>
+    );
   }
 
   return (
@@ -4639,6 +4734,25 @@ function SimulationBuyTab({
     }
   }
 
+  function sendMaterialsToAppraisal() {
+    try {
+      window.sessionStorage.setItem(
+        "assemblyline:appraise:planner-import",
+        JSON.stringify(
+          materialEntries.map(({ purchase }) => ({
+            name: purchase.typeName,
+            typeId: purchase.typeId,
+            quantity: purchase.quantity,
+          })),
+        ),
+      );
+      window.location.assign("/appraise");
+    }
+    catch {
+      toast.add({ description: "Could not send materials to Appraisal", type: "error" });
+    }
+  }
+
   return (
     <div className="flex flex-col gap-4">
       {assemblyLineGroupError && (
@@ -4701,6 +4815,15 @@ function SimulationBuyTab({
             >
               <ArrowRight aria-hidden="true" />
               Send to Compress
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={materialEntries.length === 0}
+              onClick={sendMaterialsToAppraisal}
+            >
+              <BadgeDollarSign aria-hidden="true" />
+              Send to Appraisal
             </Button>
           </div>
         }
@@ -4996,6 +5119,7 @@ export default function SimulationResults({
   usePlannerUrlState = true,
   instanceId = "planner",
   readOnly = false,
+  schedulingAvailable,
 }: {
   result: SimulationResultV2 | null;
   directStockpileItemTypeIds: ReadonlySet<number>;
@@ -5028,7 +5152,12 @@ export default function SimulationResults({
   usePlannerUrlState?: boolean;
   instanceId?: string;
   readOnly?: boolean;
+  /** Only expose calendar output while ESI-backed character snapshots are available. */
+  schedulingAvailable?: boolean;
 }) {
+  const showScheduling =
+    (schedulingAvailable ?? hasUsableSimulationCharacterSnapshots(characterStatuses, slotUsage))
+    && result?.metadata.schedulingEnabled !== false;
   const [activeTab, setActiveTab] = useState<SimulationTab>(() =>
     usePlannerUrlState ? readSimulationTabFromUrl() : "warnings",
   );
@@ -5396,6 +5525,7 @@ export default function SimulationResults({
       onOpenGroupChange={onOpenGroupChange}
       usePlannerUrlState={usePlannerUrlState}
       instanceId={instanceId}
+      showScheduling={showScheduling}
     />
   );
 
@@ -5407,12 +5537,14 @@ export default function SimulationResults({
           <h2 className="text-lg font-medium">Plan breakdown</h2>
         </div>
         <div className="flex flex-wrap items-center gap-3 max-[640px]:w-full max-[640px]:flex-col max-[640px]:items-stretch">
-          <SimulationTimeline
-            result={result}
-            industryJobs={industryJobs}
-            characterNamesById={characterNamesById}
-            locationNamesById={locationNamesById}
-          />
+          {showScheduling && (
+            <SimulationTimeline
+              result={result}
+              industryJobs={industryJobs}
+              characterNamesById={characterNamesById}
+              locationNamesById={locationNamesById}
+            />
+          )}
           <Badge variant="outline">v{result.metadata.simulatorVersion}</Badge>
           {result.metadata.simulationId && (
             <Button
@@ -5548,6 +5680,7 @@ function SimulationTabContent({
   usePlannerUrlState,
   instanceId,
   readOnly,
+  showScheduling,
 }: {
   activeTab: SimulationTab;
   result: SimulationResultV2;
@@ -5584,6 +5717,7 @@ function SimulationTabContent({
   onOpenGroupChange: (groupKey: string, open: boolean) => void;
   usePlannerUrlState: boolean;
   instanceId: string;
+  showScheduling: boolean;
 }) {
   if (activeTab === "warnings") {
     return (
@@ -5679,6 +5813,7 @@ function SimulationTabContent({
         onOpenGroupChange={onOpenGroupChange}
         instanceId={instanceId}
         readOnly={readOnly}
+        showScheduling={showScheduling}
       />
     );
   }

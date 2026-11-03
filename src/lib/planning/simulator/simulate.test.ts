@@ -362,6 +362,24 @@ void test("assembles a versioned invariant-safe result from the cached SDE", asy
   });
   const first = await simulateIndustry(request);
   const second = await simulateIndustry(request);
+  const unscheduledRequest = {
+    ...request,
+    simulation: { ...request.simulation, schedulingEnabled: false },
+  };
+  const unscheduled = await simulateIndustry(unscheduledRequest);
+  assert.equal(unscheduled.metadata.schedulingEnabled, false);
+  assert.equal(unscheduled.metadata.invariantViolationCount, 0);
+  assert.deepEqual(unscheduled.scheduleSlots, []);
+  assert.ok(unscheduled.lists.manufacturingJobs.every((job) => job.installs.length === 0));
+  assert.equal(
+    unscheduled.lists.warnings.some((warning) => warning.code === "missing-capacity"),
+    false,
+  );
+  assert.deepEqual(unscheduled.lists.planItems, first.lists.planItems);
+  assert.deepEqual(unscheduled.lists.materialsToBuy, first.lists.materialsToBuy);
+  assert.deepEqual(unscheduled.lists.haulingTasks, first.lists.haulingTasks);
+  assert.deepEqual(unscheduled.lists.skillsRequired, first.lists.skillsRequired);
+  assert.deepEqual(unscheduled.lists.surplusItems, first.lists.surplusItems);
   assert.equal(first.metadata.simulatorVersion, simulationCalculationVersion);
   assert.equal(first.metadata.normalizedInputHash, second.metadata.normalizedInputHash);
   assert.equal(first.metadata.invariantViolationCount, 0);
@@ -396,6 +414,78 @@ void test("assembles a versioned invariant-safe result from the cached SDE", asy
       .map((task) => [task.fromLocationId, task.toLocationId, task.quantity, task.purpose]),
     [],
   );
+});
+
+void test("simulates every production activity without character or slot snapshots", async () => {
+  const request = parseSimulatorRequest({
+    stockpiles: [
+      {
+        id: "unscheduled",
+        name: "Unscheduled",
+        locations: {
+          stock: 10,
+          manufacturing: 20,
+          reactions: 30,
+          reprocessing: 40,
+          copying: 50,
+          invention: 60,
+        },
+        items: [
+          { typeId: 33824, quantity: 29, me: 0, te: 0, fromCompression: false },
+          { typeId: 16672, quantity: 20, me: 0, te: 0, fromCompression: false },
+          { typeId: 18, quantity: 99, me: 0, te: 0, fromCompression: false },
+        ],
+      },
+    ],
+    assets: [],
+    settings: { includeCorporationAssets: false, buildBlacklist: [], buyBlacklist: [] },
+    simulation: { version: 1, schedulingEnabled: false, simulateSurplus: true },
+  });
+  const result = await simulateIndustry(request);
+  assert.equal(result.metadata.invariantViolationCount, 0);
+  assert.deepEqual(result.scheduleSlots, []);
+  assert.deepEqual(result.lists.haulingTasks, []);
+  assert.deepEqual(result.lists.surplusItems, []);
+  for (const list of [
+    "planItems",
+    "reactionFormulas",
+    "materialsToBuy",
+    "bpoToBuy",
+    "reprocessingJobs",
+    "bpcToCopy",
+    "inventionJobs",
+    "reactionJobs",
+    "manufacturingJobs",
+    "skillsRequired",
+  ] as const) {
+    assert.ok(result.lists[list]?.length, `${list} must retain calculated requirements`);
+  }
+  assert.equal(
+    result.lists.materialsToBuy.find((purchase) => purchase.typeId === 18)?.quantity,
+    100,
+  );
+  assert.equal(result.lists.reprocessingJobs[0].quantities.afterPurchaseSourceQuantity, 100);
+  for (const job of [...result.lists.manufacturingJobs, ...result.lists.reactionJobs]) {
+    assert.deepEqual(job.installs, []);
+    assert.equal(job.unscheduledRuns, job.requiredRuns);
+    assert.equal(
+      job.readyNowRuns + job.readyAfterHaulingRuns + job.readyAfterUpstreamRuns + job.blockedRuns,
+      job.requiredRuns,
+    );
+  }
+  for (const job of result.lists.bpcToCopy) assert.equal(job.unscheduledCopies, job.copies);
+  for (const job of result.lists.inventionJobs) {
+    assert.equal(job.unscheduledAttempts, job.attempts);
+    assert.equal(job.requiredOutputRuns, 29);
+    assert.ok(job.attempts * job.successProbability * job.runsPerSuccess >= job.requiredOutputRuns);
+  }
+  assert.ok(result.lists.warnings.some((warning) => warning.code === "fallback-invention-skills"));
+  assert.equal(
+    result.lists.warnings.some((warning) => warning.code === "missing-capacity"),
+    false,
+  );
+  const repeated = await simulateIndustry(request);
+  assert.deepEqual(repeated.lists, result.lists);
 });
 
 void test("retains owned and planned Charon supply at a transfer-only source", async () => {

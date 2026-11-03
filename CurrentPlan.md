@@ -81,6 +81,48 @@ This section is authoritative where the older design below differs from the runn
 
 The original goals that remain deliberately future-facing include the hauling output/view, richer offline plan recovery, Invention success cost calculator, Asset list appraisal tool, ship fittings builder a and broader automated coverage. Their absence from a current screen or test suite must not be interpreted as permission to remove the corresponding domain requirement.
 
+## Optional Scheduling Contract
+
+Core simulation does not require authentication, ESI access, or character slots. The planner sends
+`simulation.schedulingEnabled: false` when no authenticated, active character snapshots are usable,
+or when the user turns off **Schedule activities**. Older API requests that omit the flag retain
+scheduling by default. `metadata.schedulingEnabled` records the mode used to calculate the result.
+
+### Scheduling Inputs
+
+| Input                                                                 | Purpose                                                                      | Source                                                 |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Manufacturing/reaction jobs, invention attempts, copying work         | Required work, inputs, blueprints, runs, readiness and upstream dependencies | Core SDE-backed simulation                             |
+| Per-job skill requirements                                            | Character eligibility for each activity                                      | SDE                                                    |
+| Character ID, current system, skill levels, activity time multipliers | Eligible pilot, wormhole/system restrictions, character-specific duration    | Validated cached ESI snapshots supplied by the client  |
+| Keyed manufacturing/reaction/science slot calendar                    | Slot capacity, installed job identity, next-available offset                 | Client-authored from cached ESI skills and active jobs |
+| Facility systems and baseline time multipliers                        | Installation locality and timing adjustments                                 | Saved facilities, SDE and submitted settings           |
+| Maximum reaction job duration                                         | Bound reaction installs                                                      | Submitted simulation policy                            |
+
+Scheduling performs a preview-based input allocation pass and then books eligible whole-run jobs
+against character slots, dependencies and blueprint availability. Turning it off skips both passes;
+the core allocator's conserved quantities, physical routes and material-readiness horizons remain.
+
+### Scheduling Outputs
+
+| Output                                                                                        | Without Scheduling                                                                          |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Industry installs: character, slot key/index, runs, start/end offsets, duration and readiness | Empty installs; required and ready/blocked runs remain calculated                           |
+| Copying/invention character assignments and start/end offsets                                 | No assignments or offsets; copies, attempts, expected BPC runs and inputs remain calculated |
+| Unscheduled runs/copies/attempts and missing-capacity warnings                                | All work remains unassigned; no scheduler-capacity warnings are generated                   |
+| Upstream simulated completion dates/offsets                                                   | No estimated completion for planned work; real submitted active-job dates remain provenance |
+| Seed slot map                                                                                 | Empty `scheduleSlots`                                                                       |
+| Timeline, slot coverage, suggested installs and client scheduler controls                     | Hidden unless current authenticated ESI snapshots and a scheduled result are both available |
+
+All result tabs remain available: Warnings, Plan, Haul, Buy, Reprocess, Copy, Invent, React,
+Manufacture, Skills, and optional Surplus. Skills always lists the SDE requirements; trained-skill
+comparison requires character snapshots. Authentication only enriches the simulation with submitted
+inventory, blueprints, market orders, active-job outputs and character profiles. Without those inputs,
+the plan assumes no owned stock or active jobs, not fabricated inventory. Invention probability uses
+the explicit `fallbackInventionSkillLevel` policy (default 3) when character profiles are absent and
+reports the assumption as a warning. Connected character profiles can still improve invention
+probability when scheduling is disabled. No simulation mode calls ESI.
+
 ## Future Direction
 
 - **Asset selection:** Full asset lists will always be fetched from server and cached locally, but in a future version the user will be able to select subsets of held assets for submission to the planning engine. Those subsets should be easily configured but may be per-character, corp (or non-corp) only, location restrictions, per-container inclusion and/or exclusion. Refresh will always provide all available assets to the client but the client will provide tools to filter what assets are sent to planning.
@@ -758,6 +800,16 @@ per-endpoint cache status:
 
 ### 8.4.3 Assets and production state
 
+The `/assets` page also supports disconnected manual inventory. It lists stations nominated with
+**Add location** and every structure saved through `/structures`, including locations with no stock.
+Manual quantities remain in browser IndexedDB and can be added or replaced using the existing paste
+editor. Empty rig slots in saved structure definitions are valid. Local structures use their stable
+negative planner IDs for inclusion preferences, rather than sharing the solar-system ID. Clearing
+manual stock with **Clear items** retains the location, including nominated stations. **Remove
+location** deletes a non-structure nomination and its manual items; known structures cannot be
+removed from Assets and remain managed on `/structures`. Disconnected views do not show cached ESI-owned stock, and session or ESI failures
+must not prevent manual inventory from loading or silently clear the displayed inventory.
+
 The canonical `/api/state/assets` endpoint and related state endpoints for jobs, market orders, ships, and refresh/status validate session ownership, return no tokens, and combine cached ESI data into the asset representation used by the planner and Assets page:
 
 ```json
@@ -823,6 +875,9 @@ Implement in `planning/planEngine.ts`:
   - Select only complete SDE reprocessing portions that contribute to those requirements, preferring assets already at the refinery and then lower hauling volume.
   - After committed purchases are applied, select owned reprocessable assets only for any remaining material requirements.
 - Calculate yields from the selected refinery, rig, character skills, and implant snapshot supplied with the plan request; aggregate fractional output across the selected portions before rounding down to whole material units, and use 50% when that snapshot is unavailable.
+  Disconnected planners calculate the full efficiency snapshot through the public SDE endpoint,
+  using an NPC station, zero processing skills, and no implant. Simulate awaits missing efficiencies
+  instead of requiring ESI or leaving the user blocked in a loading state; SDE failures remain errors.
 
 3. **SDE-based expansion**
    - For each item in `items`:
@@ -954,6 +1009,17 @@ Never create a hauling task with a guessed origin. If assets are unresolved, ret
 The original generic planner has evolved into a broader production-control application. In addition to the planner, the product includes first-class assets, jobs, ships, compression, locations, characters, and settings workflows. Planning results are produced by the native simulator response and displayed by `SimulationResults`.
 
 The current planner does not perform character selection or refresh orchestration itself. Authentication, character attachment, collection management, and state refresh are handled by the characters/auth/state workflows. The planner loads working assets, build-list preferences, per-stockpile locations, simulation profiles, and settings, then sends the simulator request to `/api/plan/simulate`.
+
+Stockpile location setup is independent of ESI. Every stockpile location selector includes the
+public SDE station catalogue, without an Assets nomination or character authentication. Names are
+constructed from SDE systems, orbits, corporations, and station operations; no ESI lookup is needed.
+Player structures are configured on `/structures`; Planner combines them and manual nominations
+with authorized cached locations. Empty manual nominations remain selectable without pasted inventory.
+If no locations exist, the stockpile editor exposes links to both setup pages and disables saving.
+Saving requires an available stock destination and each activity location, rather than accepting
+unrepresented legacy default IDs. System-only inventory nominations are not production facilities.
+Location nominations and stockpiles remain browser-local; plan export/import transfers stockpile
+definitions, while structures must be configured in the receiving browser.
 
 Components:
 

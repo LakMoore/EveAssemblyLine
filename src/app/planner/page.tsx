@@ -38,6 +38,7 @@ import {
 } from "@/lib/client/plannerStockpileActiveState";
 import {
   createPlannerSimulationRequest,
+  getSharedLocationOptions,
   type PlanLocationOption,
   type PlannerSimulationRequestBase,
   type PlannerSimulationRequestOptions,
@@ -54,7 +55,9 @@ import {
   savePlannerStockpiles,
 } from "@/lib/planning/plannerStockpilesStore";
 import { loadStructures } from "@/lib/planning/structureStore";
+import { isKnownStructureLocation, loadStockRecords } from "@/lib/planning/stockStore";
 import { facilitySettingsKey, facilitySettingsName } from "@/lib/planning/facilities";
+import { formatLocationName } from "@/lib/reference/locationName";
 import {
   loadBuildBlacklist,
   loadExcludedLocationIds,
@@ -87,7 +90,10 @@ import {
   hasUsableSimulationCharacterSnapshots,
   simulationIndustrySkillIds,
 } from "@/lib/planning/simulator/requestProfiles";
-import { refreshPlannerStockpileEfficiencies } from "@/lib/planning/reprocessingClient";
+import {
+  mergePlannerStockpileEfficiencies,
+  refreshPlannerStockpileEfficiencies,
+} from "@/lib/planning/reprocessingClient";
 import {
   defaultLocations,
   defaultSettings,
@@ -98,6 +104,7 @@ import {
 } from "@/lib/planning/preferences";
 import type { SdeLanguage } from "@/lib/reference/languages";
 import { fetchTypeMetadata } from "@/lib/reference/types";
+import { fetchStationLocations } from "@/lib/reference/stations";
 import { reconcilePasteListItems } from "@/lib/reference/pasteListOperations";
 import { useAppLanguage } from "../AppShell";
 import TypeIdentity from "@/components/TypeIdentity/TypeIdentity";
@@ -309,45 +316,6 @@ function getPlannerStock(
     const locationId = getStockLocationId(item);
     return locationId === undefined || !excludedLocationIds.has(locationId);
   });
-}
-
-/** Combines planner, cached asset, and saved structure facilities without duplicate locations. */
-function getSharedLocationOptions(
-  locationOptions: readonly PlanLocationOption[],
-  cachedAssetLocations: readonly StockLocationOption[],
-  knownStructures: Awaited<ReturnType<typeof loadStructures>>,
-): ActivityLocationOption[] {
-  return [
-    ...locationOptions.map((location) => ({
-      locationId: location.locationId,
-      systemId: location.systemId,
-      systemName: location.systemName,
-      name: location.name,
-      kind: location.locationType,
-      baseYield: location.baseYield,
-      baseManufacturingMe: location.baseManufacturingMe,
-    })),
-    ...cachedAssetLocations,
-    ...knownStructures.flatMap((structure) => {
-      const locationId = structure.esiStructureId ?? structure.plannerLocationId;
-      return locationId === undefined
-        ? []
-        : [
-            {
-              locationId,
-              systemId: structure.systemId,
-              systemName: structure.systemName,
-              name: facilitySettingsName(structure.systemName, structure.name),
-              kind: "structure" as const,
-              baseYield: 0,
-              baseManufacturingMe: 0,
-            },
-          ];
-    }),
-  ].filter(
-    (location, index, allLocations) =>
-      allLocations.findIndex((candidate) => candidate.locationId === location.locationId) === index,
-  );
 }
 
 /** Returns formula stock before corporation hangar selections for visibility counts. */
@@ -589,6 +557,8 @@ function Planner() {
   >([]);
   const [areStructuresLoaded, setAreStructuresLoaded] = useState(false);
   const [areLocationOptionsLoaded, setAreLocationOptionsLoaded] = useState(false);
+  const [areLocalLocationOptionsLoaded, setAreLocalLocationOptionsLoaded] = useState(false);
+  const [locationOptionsLoadError, setLocationOptionsLoadError] = useState<string | null>(null);
   const [planImportInputKey, setPlanImportInputKey] = useState(0);
   const [excludedLocationIds, setExcludedLocationIds] = useState<number[]>([]);
   const [locationOptions, setLocationOptions] = useState<PlanLocationOption[]>([]);
@@ -598,6 +568,7 @@ function Planner() {
   >([]);
   const [includeStock, setIncludeStock] = useState(true);
   const [simulateSurplus, setSimulateSurplus] = useState(false);
+  const [scheduleActivities, setScheduleActivities] = useState(true);
   const [allowInterStockpileHauling, setAllowInterStockpileHauling] = useState(false);
   const [onlyIncludeTakeAccessAssets, setOnlyIncludeTakeAccessAssets] = useState(false);
   const [simulationHaulExclusions, setSimulationHaulExclusions] = useState<PlanHaulExclusion[]>([]);
@@ -618,6 +589,7 @@ function Planner() {
   const simulationCharactersLoaded =
     simulationCharactersLoadedKey === simulationCharactersLoadKey
     && simulationCharactersLoadError?.key !== simulationCharactersLoadKey;
+  const schedulingEnabled = isAuthenticated && simulationCharactersLoaded && scheduleActivities;
   const planRunStartedRef = useRef(false);
   const [corporationSources, setCorporationSources] = useState<ClientCorporationSource[]>([]);
   const [locations, setLocations] = useState<PlannerLocations>(defaultLocations);
@@ -678,7 +650,7 @@ function Planner() {
         if (!session.authenticated) {
           setSimulationCharactersLoadError({
             key: loadKey,
-            message: "Sign in and connect an active character to schedule simulation activities.",
+            message: "Sign in and connect an active character to enable scheduling.",
           });
           return;
         }
@@ -727,7 +699,7 @@ function Planner() {
             message:
               activeStatuses.length === 0
                 ? "Connect an active character with loaded state to schedule simulation activities."
-                : "Character skill, job, or slot snapshots are incomplete. Retry before running a simulation.",
+                : "Character skill, job, or slot snapshots are incomplete. Simulation can run without scheduling.",
           });
           return;
         }
@@ -738,7 +710,8 @@ function Planner() {
         if (cancelled) return;
         setSimulationCharactersLoadError({
           key: loadKey,
-          message: "Character and job data could not be loaded. Retry before running a simulation.",
+          message:
+            "Character and job data could not be loaded. Simulation can run without scheduling.",
         });
       });
     const handleRefresh = (event: Event) => {
@@ -763,8 +736,8 @@ function Planner() {
               key: loadKey,
               message:
                 activeStatuses.length === 0
-                  ? "Character refresh returned no active state. Retry before running a simulation."
-                  : "Refreshed skill, job, or slot snapshots are incomplete. Retry before running a simulation.",
+                  ? "Character refresh returned no active state. Simulation can run without scheduling."
+                  : "Refreshed skill, job, or slot snapshots are incomplete. Simulation can run without scheduling.",
             });
             return;
           }
@@ -775,7 +748,7 @@ function Planner() {
           if (cancelled) return;
           setSimulationCharactersLoadError({
             key: loadKey,
-            message: "Character, asset, or job refresh failed. Retry before running a simulation.",
+            message: "Character, asset, or job refresh failed. Scheduling is unavailable.",
           });
         });
     };
@@ -923,29 +896,64 @@ function Planner() {
 
   useEffect(() => {
     let cancelled = false;
+    /** Reads effect cancellation after awaits, when cleanup may have changed it. */
+    function isLocationLoadCancelled(): boolean {
+      return cancelled;
+    }
     async function loadLocationOptions(reload = false) {
       setAreLocationOptionsLoaded(false);
-      const [data, storedLocations, productionGroups] = await Promise.all([
-        loadClientAssets(language, reload).catch(() => null),
+      setAreLocalLocationOptionsLoaded(false);
+      setLocationOptionsLoadError(null);
+      const [storedLocations, stockRecords] = await Promise.all([
         loadPlannerLocations(),
+        loadStockRecords(),
+      ]);
+      if (isLocationLoadCancelled()) return;
+      // Manual nominations remain selectable without an authenticated asset snapshot.
+      const manualLocations: StockLocationOption[] = stockRecords.flatMap((record) => {
+        if (record.source !== undefined || record.structureId === null) return [];
+        if (isKnownStructureLocation(record, knownStructures)) return [];
+        const nominatedId = Number(record.structureId);
+        if (!Number.isSafeInteger(nominatedId) || nominatedId <= 0) return [];
+        return [
+          {
+            locationId: nominatedId,
+            systemId: record.systemId,
+            systemName: record.systemName,
+            name: record.structureName,
+            kind: "station",
+            baseYield: 0,
+            baseManufacturingMe: 0,
+          },
+        ];
+      });
+      setCachedAssetLocations(manualLocations);
+      const stations = await fetchStationLocations(language);
+      if (isLocationLoadCancelled()) return;
+      setCachedAssetLocations([...stations, ...manualLocations]);
+      setAreLocalLocationOptionsLoaded(true);
+      const [data, productionGroups] = await Promise.all([
+        loadClientAssets(language, reload).catch(() => null),
         fetchProductionGroups(language).catch(() => []),
       ]);
-      if (cancelled) return;
-      if (data) {
-        const assetLocations = groupClientAssetsByLocation(filterClientAssetsForPlanning(data));
-        setCachedAssetLocations(
-          assetLocations
-            .filter((location) => location.locationType !== "anchored")
-            .map((location) => ({
-              locationId: location.locationId,
-              name: location.name,
-              kind: location.locationType,
-              systemId: location.systemId,
-              baseYield: 0,
-              baseManufacturingMe: 0,
-            })),
-        );
-      }
+      if (isLocationLoadCancelled()) return;
+      const assetLocations = data
+        ? groupClientAssetsByLocation(filterClientAssetsForPlanning(data))
+        : [];
+      setCachedAssetLocations([
+        ...stations,
+        ...assetLocations
+          .filter((location) => location.locationType !== "anchored")
+          .map((location) => ({
+            locationId: location.locationId,
+            name: location.name,
+            kind: location.locationType,
+            systemId: location.systemId,
+            baseYield: 0,
+            baseManufacturingMe: 0,
+          })),
+        ...manualLocations,
+      ]);
       const localStructuresByFacilityKey = new Map(
         knownStructures.flatMap((structure) =>
           structure.plannerLocationId === undefined
@@ -1036,6 +1044,8 @@ function Planner() {
     void loadLocationOptions().catch(() => {
       if (!cancelled) {
         setLocationOptions([]);
+        setAreLocalLocationOptionsLoaded(true);
+        setLocationOptionsLoadError("Could not load saved locations. Reload Planner to try again.");
         setAreLocationOptionsLoaded(true);
       }
     });
@@ -1043,6 +1053,10 @@ function Planner() {
       void loadLocationOptions(false).catch(() => {
         if (!cancelled) {
           setLocationOptions([]);
+          setAreLocalLocationOptionsLoaded(true);
+          setLocationOptionsLoadError(
+            "Could not load saved locations. Reload Planner to try again.",
+          );
           setAreLocationOptionsLoaded(true);
         }
       });
@@ -1066,7 +1080,7 @@ function Planner() {
     simulationExclusions: readonly PlanHaulExclusion[] = simulationHaulExclusions,
     preservedHaulTasks: readonly SimulationHaulTask[] = simulationPreservedHaulTasks,
   ): Promise<boolean> {
-    const effectiveStockpiles = applyPendingStockpileActiveStates(stockpiles);
+    let effectiveStockpiles = applyPendingStockpileActiveStates(stockpiles);
     const activeStockpiles = effectiveStockpiles.filter(
       (stockpile) => stockpile.isActive !== false,
     );
@@ -1077,12 +1091,7 @@ function Planner() {
       }))
       .filter((stockpile) => stockpile.items.length > 0);
     const plannerItems = populatedStockpiles.flatMap((stockpile) => stockpile.items);
-    if (
-      plannerItems.length === 0
-      || isPlanLoading
-      || !simulationStateLoaded
-      || !simulationCharactersLoaded
-    ) return false;
+    if (plannerItems.length === 0 || isPlanLoading || !simulationStateLoaded) return false;
     planRunStartedRef.current = true;
     flushSync(() => {
       setIsPlanLoading(true);
@@ -1091,12 +1100,36 @@ function Planner() {
     await waitForNextPaint();
     let simulationSucceeded = false;
     try {
-      const missingEfficiencies = populatedStockpiles.some(
+      const stockpilesWithoutEfficiencies = populatedStockpiles.filter(
         (stockpile) => Object.keys(stockpile.reprocessingEfficiencies ?? {}).length === 0,
       );
-      if (missingEfficiencies) {
-        setPlanStatus("Compression efficiencies are still loading");
-        return false;
+      if (stockpilesWithoutEfficiencies.length > 0) {
+        setPlanStatus("Calculating compression efficiencies...");
+        const refreshed = await refreshPlannerStockpileEfficiencies(
+          language,
+          stockpilesWithoutEfficiencies,
+          false,
+          { facilities: clientAssets?.facilities ?? [] },
+        );
+        if (
+          refreshed.some(
+            (stockpile) => Object.keys(stockpile.reprocessingEfficiencies ?? {}).length === 0,
+          )
+        ) {
+          setPlanStatus(
+            "Error: Could not calculate compression efficiencies. Try simulating again.",
+          );
+          return false;
+        }
+        const refreshedById = new Map(refreshed.map((stockpile) => [stockpile.id, stockpile]));
+        effectiveStockpiles = effectiveStockpiles.map(
+          (stockpile) => refreshedById.get(stockpile.id) ?? stockpile,
+        );
+        setStockpiles((current) =>
+          current.map((stockpile) =>
+            mergePlannerStockpileEfficiencies(stockpile, refreshedById.get(stockpile.id)),
+          ),
+        );
       }
       if (includeStock && isAuthenticated && !clientAssets) {
         setPlanStatus("Account assets are still loading");
@@ -1121,6 +1154,7 @@ function Planner() {
         haulExclusions: simulationExclusions,
         planningCharacterId,
         jobs,
+        schedulingEnabled,
         includeStock,
         simulateSurplus,
         allowInterStockpileHauling,
@@ -1456,6 +1490,7 @@ function Planner() {
       haulExclusions: simulationHaulExclusions,
       planningCharacterId,
       jobs,
+      schedulingEnabled,
     }),
     [
       characterStatuses,
@@ -1471,6 +1506,7 @@ function Planner() {
       knownStructures,
       stockpiles,
       simulationHaulExclusions,
+      schedulingEnabled,
     ],
   );
   const fingerprintOptions = useMemo<PlannerSimulationRequestOptions>(
@@ -1489,8 +1525,7 @@ function Planner() {
     && areStockpilesLoaded
     && areBuildBlacklistLoaded
     && areStructuresLoaded
-    && areLocationOptionsLoaded
-    && simulationCharactersLoaded;
+    && areLocationOptionsLoaded;
   useEffect(() => {
     const worker = new Worker(
       new URL("../../lib/planning/simulator/requestFingerprint.worker.ts", import.meta.url),
@@ -1621,7 +1656,10 @@ function Planner() {
         return [
           {
             locationId: location.locationId,
-            name: location.name,
+            name:
+              location.locationType === "structure"
+                ? formatLocationName(location.systemName, location.name)
+                : location.name,
             kind: location.locationType,
             baseYield: location.baseYield,
             baseManufacturingMe: location.baseManufacturingMe,
@@ -1844,28 +1882,41 @@ function Planner() {
             >
               Excluded asset locations ({excludedLocationIds.length})
             </Button>
-            {simulationCharactersLoadError?.key === simulationCharactersLoadKey && (
-              <Alert className="w-full basis-full" variant="destructive">
-                <AlertTitle>Simulation unavailable</AlertTitle>
-                <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                  <span>{simulationCharactersLoadError.message}</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setSimulationCharactersLoadAttempt((attempt) => attempt + 1);
-                    }}
-                  >
-                    Retry
-                  </Button>
-                </AlertDescription>
-              </Alert>
+            {isAuthenticated && simulationCharactersLoaded && (
+              <PlannerOptionSwitch
+                ariaLabel="Schedule activities"
+                checked={scheduleActivities}
+                onCheckedChange={setScheduleActivities}
+                onPending={() => {
+                  setSimulationFingerprintWorking("planner", true);
+                }}
+              >
+                Schedule activities
+              </PlannerOptionSwitch>
             )}
+            {isAuthenticated
+              && simulationCharactersLoadError?.key === simulationCharactersLoadKey && (
+                <Alert className="w-full basis-full">
+                  <AlertTitle>Scheduling unavailable</AlertTitle>
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{simulationCharactersLoadError.message}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setSimulationCharactersLoadAttempt((attempt) => attempt + 1);
+                      }}
+                    >
+                      Retry
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
             <div className="ml-auto grid w-full grid-cols-1 gap-2 sm:w-auto">
               <PlannerSimulateButton
                 stockpiles={stockpiles}
-                disabled={isPlanLoading || !simulationStateLoaded || !simulationCharactersLoaded}
+                disabled={isPlanLoading || !simulationStateLoaded}
                 isLoading={isPlanLoading}
                 onClick={() => {
                   void submitPlan(new Set(excludedLocationIds));
@@ -1881,6 +1932,8 @@ function Planner() {
         open={stockpileEditorMode === "details"}
         activityLocations={activityLocationOptions}
         stockLocations={stockLocationOptions}
+        locationsLoading={!areLocalLocationOptionsLoaded || !areStructuresLoaded}
+        locationsError={locationOptionsLoadError}
         productionGroups={productionGroupOptions}
         onAutoAssign={autoAssignGroupFacilities}
         onOpenChange={(open) => {
@@ -2458,6 +2511,7 @@ function Planner() {
         </AlertDialogContent>
       </AlertDialog>
       <SimulationResults
+        schedulingAvailable={isAuthenticated && simulationCharactersLoaded}
         result={simulationResult}
         directStockpileItemTypeIds={directStockpileItemTypeIds}
         status={planStatus}

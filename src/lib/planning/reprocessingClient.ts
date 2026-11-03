@@ -117,6 +117,7 @@ async function selectedSkillLevels(options: CompressOptions, characterId: string
 
 /**
  * Loads one server-calculated efficiency snapshot for the selected refinery and character.
+ * Disconnected planners use the NPC-station baseline with zero skills and no implant.
  * A failed or empty server response is rejected so the planner cannot submit incomplete data.
  */
 export async function loadPlannerReprocessingEfficiencies(
@@ -124,6 +125,16 @@ export async function loadPlannerReprocessingEfficiencies(
   reprocessingLocationId: number | undefined,
   facilities?: Pick<FacilityResponse, "facilities"> | null,
 ): Promise<Record<string, number>> {
+  const session = await loadClientSession();
+  if (!session.authenticated) {
+    return requestReprocessingEfficiencies(
+      createReprocessingProfile(
+        { locationType: "station", structureTypeId: 0, rigTypeIds: [] },
+        {},
+        0,
+      ),
+    );
+  }
   const [settings, loadedFacilities, options] = await Promise.all([
     loadCompressSettings(),
     facilities === undefined
@@ -137,7 +148,7 @@ export async function loadPlannerReprocessingEfficiencies(
   );
   if (!selectedFacility) throw new Error("Could not load the selected reprocessing facility.");
   const selectedImplant = options.implants.find((implant) => implant.id === settings.implantId);
-  const selectedCharacter = (await loadClientSession()).characters?.find(
+  const selectedCharacter = session.characters?.find(
     (character) => `character:${character.characterId}` === settings.characterId,
   );
   const implantAllowed =
@@ -163,6 +174,21 @@ export async function loadPlannerReprocessingEfficiencies(
 
 function hasReprocessingEfficiencies(stockpile: ClientPlanStockpile) {
   return Object.keys(stockpile.reprocessingEfficiencies ?? {}).length > 0;
+}
+
+/** Fills an empty snapshot only if its stockpile and refinery still match the calculation. */
+export function mergePlannerStockpileEfficiencies(
+  stockpile: ClientPlanStockpile,
+  calculated: ClientPlanStockpile | undefined,
+): ClientPlanStockpile {
+  if (
+    !calculated
+    || calculated.id !== stockpile.id
+    || hasReprocessingEfficiencies(stockpile)
+    || !hasReprocessingEfficiencies(calculated)
+    || calculated.locations.reprocessing !== stockpile.locations.reprocessing
+  ) return stockpile;
+  return { ...stockpile, reprocessingEfficiencies: calculated.reprocessingEfficiencies };
 }
 
 /** Refreshes one efficiency response per distinct stockpile reprocessing location. */

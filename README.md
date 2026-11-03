@@ -29,6 +29,29 @@ The final `sde:prepare` step bulk uploads the SDE-backed cache entries when the 
 
 Without SDE data the application still builds, but SDE-backed routes should call `ensureSdeLoaded()` and report its setup error. This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Planner Simulation And Scheduling
+
+The planner can simulate stockpiles without signing in. Recipes, material requirements, blueprint
+purchases, copying, invention, reactions, manufacturing, reprocessing, hauling and required skills
+are calculated from the SDE and submitted inputs. Without connected inventory, no owned stock or
+active jobs are assumed. Invention uses the declared skill policy and reports its assumption.
+
+Scheduling is an optional enhancement for connected characters with complete cached skills,
+location, jobs and slot capacity. **Schedule activities** can be turned off without disabling the
+simulation or inventory use. Calendar output, slot coverage and suggested-install controls are
+shown only for scheduled results while authenticated character snapshots are available. Neither
+mode makes ESI requests; refresh remains separate. See `CurrentPlan.md`'s Optional Scheduling
+Contract for the complete input/output catalogue.
+
+Every stockpile location list includes the public SDE station catalogue, including product-group
+facility selectors. Stations need neither ESI authentication nor prior nomination on `/assets`;
+their names and system metadata are derived from the installed SDE without ESI requests.
+Configure player structures on `/structures`. Empty manual nominations are also selectable;
+ESI and pasted inventory are not prerequisites.
+The stockpile editor links to this setup when no locations exist and rejects unavailable location
+selections rather than silently saving legacy defaults. Nominations and stockpiles are stored in
+that browser; use Planner's plan export/import to transfer the stockpile suite.
+
 ## Taxes tool
 
 `/taxes` compares placing sell/buy orders and immediately filling existing orders at Jita,
