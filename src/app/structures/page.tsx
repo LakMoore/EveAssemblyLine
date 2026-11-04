@@ -17,6 +17,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { toast } from "@/components/ui/toast";
 import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -250,10 +251,13 @@ export default function LocationsPage() {
   useEffect(() => {
     if (!esiConnected) return;
     let cancelled = false;
+    let loadRevision = 0;
 
     async function loadEsiStructures() {
+      const revision = ++loadRevision;
       try {
         const data = await loadClientAssets(language);
+        if (cancelled || revision !== loadRevision) return;
         const facilities = data.facilities ?? [];
         setFacilities(facilities);
         const facilitiesByLocationId = new Map(
@@ -318,10 +322,10 @@ export default function LocationsPage() {
               },
             };
           });
-        if (!cancelled) setEsiStructures(locations);
+        setEsiStructures(locations);
       }
       catch {
-        if (!cancelled) setEsiStructures([]);
+        if (!cancelled && revision === loadRevision) setEsiStructures([]);
       }
     }
 
@@ -331,10 +335,15 @@ export default function LocationsPage() {
       void loadEsiStructures();
     };
     window.addEventListener("assembly-line-esi-refreshed", handleRefresh);
+    const handleFacilitiesChanged = () => {
+      void loadEsiStructures();
+    };
+    window.addEventListener("assembly-line-facilities-changed", handleFacilitiesChanged);
     void loadEsiStructures();
     return () => {
       cancelled = true;
       window.removeEventListener("assembly-line-esi-refreshed", handleRefresh);
+      window.removeEventListener("assembly-line-facilities-changed", handleFacilitiesChanged);
     };
   }, [esiConnected, language, structureTypes]);
 
@@ -693,8 +702,8 @@ export default function LocationsPage() {
               structures,
             }));
             void saveStructures(structures);
-            void publishFacilities(facilitySettingsFromStructures(structures)).then(
-              async (nextSettings) => {
+            void publishFacilities(facilitySettingsFromStructures(structures), language)
+              .then(async (nextSettings) => {
                 setFacilities((currentFacilities) =>
                   currentFacilities.map((facility) => {
                     const key = facilitySettingsKey(facility.systemId, facility.name);
@@ -707,8 +716,14 @@ export default function LocationsPage() {
                 if (rigConfigurationChanged) {
                   await refreshAllPlannerStockpileEfficiencies(language);
                 }
-              },
-            );
+              })
+              .catch((error: unknown) => {
+                toast.add({
+                  type: "error",
+                  description:
+                    error instanceof Error ? error.message : "Could not save facility settings.",
+                });
+              });
             setIsDialogOpen(false);
             setEditingStructure(null);
           }}

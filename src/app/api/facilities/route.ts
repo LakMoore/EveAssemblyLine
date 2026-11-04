@@ -11,6 +11,13 @@ async function loadFacilities(request: Request, timing: TimingScope) {
   if (!session?.collectionId) {
     return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
   }
+  const expectedCollection = request.headers.get("x-facility-collection");
+  if (expectedCollection && expectedCollection !== session.collectionId) {
+    return NextResponse.json(
+      { error: "The active collection changed. Reload facilities." },
+      { status: 409 },
+    );
+  }
   return calculateFacilities(
     request,
     await getCollectionFacilities(session.collectionId),
@@ -35,7 +42,10 @@ export async function GET(request: Request) {
   try {
     return await withTiming(
       "[facilities] timing",
-      async (timing) => NextResponse.json(await loadFacilities(request, timing)),
+      async (timing) => {
+        const result = await loadFacilities(request, timing);
+        return result instanceof NextResponse ? result : NextResponse.json(result);
+      },
     );
   }
   catch (error) {
@@ -50,6 +60,13 @@ async function saveFacilities(request: Request, timing: TimingScope) {
   const session = await getSessionFromRequest(request);
   if (!session?.collectionId) {
     return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
+  }
+  const expectedCollection = request.headers.get("x-facility-collection");
+  if (expectedCollection && expectedCollection !== session.collectionId) {
+    return NextResponse.json(
+      { error: "The active collection changed. Reload facilities." },
+      { status: 409 },
+    );
   }
   try {
     const payload = normalizeFacilitySettings(await request.json());

@@ -227,7 +227,7 @@ export async function refreshPlannerStockpileEfficiencies(
 export async function refreshAllPlannerStockpileEfficiencies(language: SdeLanguage) {
   const stockpiles = await loadPlannerStockpiles();
   if (!stockpiles) return;
-  const assets = await loadClientAssets(language, true);
+  const assets = await loadClientAssets(language);
   const refreshed = await refreshPlannerStockpileEfficiencies(
     language,
     stockpiles,

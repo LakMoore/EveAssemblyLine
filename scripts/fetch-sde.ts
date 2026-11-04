@@ -87,6 +87,9 @@ async function downloadAndExtract(destination: string, localArchive?: string) {
 async function validateJsonlFiles(directory: string) {
   const files = (await readdir(directory)).filter((file) => file.endsWith(".jsonl"));
   for (const file of files) {
+    if (file === "mapMoons.jsonl" || file === "mapPlanets.jsonl") {
+      continue;
+    }
     const lines = createInterface({
       input: createReadStream(join(directory, file)),
       crlfDelay: Infinity,

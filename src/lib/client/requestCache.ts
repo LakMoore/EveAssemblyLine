@@ -1,5 +1,6 @@
 import type { PlanStockItem, StockItem } from "@/lib/planning/types";
-import type { Facility, FacilityResponse } from "@/lib/planning/facilities";
+import type { Facility } from "@/lib/planning/facilities";
+import { facilitiesCache } from "./facilitiesCache";
 import type { CharacterStandingRecord } from "@/lib/esi/client";
 import type { SdeLanguage } from "@/lib/reference/languages";
 import { formatLocationName, normalizeLocationName } from "@/lib/reference/locationName";
@@ -577,8 +578,6 @@ let sessionRefreshRequest: Promise<ClientSession> | undefined;
 const assetsRequests = new Map<string, Promise<ClientAssetsResponse>>();
 const assetsResponses = new Map<string, { scope: string; data: ClientAssetsResponse }>();
 let assetsCacheGeneration = 0;
-const facilitiesRequests = new Map<string, Promise<Facility[]>>();
-const facilitiesResponses = new Map<string, Facility[]>();
 const systemNameRequests = new Map<string, Promise<Map<number, string>>>();
 const systemNameResponses = new Map<string, Map<number, string>>();
 let shipsRequest: Promise<ClientShipsResponse> | undefined;
@@ -646,7 +645,8 @@ export function refreshClientSession() {
   return refreshRequest;
 }
 
-function invalidateClientAssetRequests() {
+/** Invalidates derived asset responses whenever their facilities or ownership inputs change. */
+export function invalidateClientAssetRequests() {
   assetsCacheGeneration += 1;
   assetsRequests.clear();
   assetsResponses.clear();
@@ -669,6 +669,7 @@ export function loadClientAssets(language: SdeLanguage, reload = false) {
       const data = await loadClientOwnerSnapshotAssets(language, [], reload);
       const settings = await loadClientCorporationSettings();
       const resolvedData = applyCorporationSettings(data, settings);
+      if (generation !== assetsCacheGeneration) return loadClientAssets(language);
       if (scope && generation === assetsCacheGeneration) {
         assetsResponses.set(key, { scope, data: resolvedData });
       }
@@ -758,7 +759,17 @@ export async function loadClientOwnerSnapshotAssets(
     return { assets: [], facilities: [], corporationSources: [] } satisfies ClientAssetsResponse;
   }
   const resolvedFacilities =
-    facilities.length > 0 ? [...facilities] : await loadClientFacilities(language, reload);
+    facilities.length > 0
+      ? [...facilities]
+      : session.snapshotScope && session.collectionId
+        ? (
+            await facilitiesCache.load(
+              { snapshotScope: session.snapshotScope, collectionId: session.collectionId },
+              language,
+              reload,
+            )
+          ).facilities
+        : [];
   const typeIds = [
     ...new Set(
       snapshots.flatMap((snapshot) => [
@@ -782,28 +793,6 @@ export async function loadClientOwnerSnapshotAssets(
       systemNames,
     },
   );
-}
-
-function loadClientFacilities(language: SdeLanguage, reload = false) {
-  const pending = facilitiesRequests.get(language);
-  if (pending) return pending;
-  if (!reload) {
-    const cached = facilitiesResponses.get(language);
-    if (cached) return Promise.resolve(cached);
-  }
-  const request = fetch(`/api/facilities?language=${language}`, { cache: "no-store" })
-    .then(async (response) => {
-      const data = (await response.json()) as FacilityResponse;
-      if (!response.ok) throw new Error("Could not load facilities.");
-      const facilities = data.facilities;
-      facilitiesResponses.set(language, facilities);
-      return facilities;
-    })
-    .finally(() => {
-      if (facilitiesRequests.get(language) === request) facilitiesRequests.delete(language);
-    });
-  facilitiesRequests.set(language, request);
-  return request;
 }
 
 function collectSnapshotSystemIds(snapshots: readonly ClientOwnerSnapshot[]) {
@@ -1117,6 +1106,7 @@ export function loadClientCharacterState(): Promise<ClientCharacterState> {
 }
 
 export function invalidateClientCharacterData() {
+  facilitiesCache.invalidate();
   invalidateClientAssetRequests();
   sessionRequest = undefined;
   sessionRefreshRequest = undefined;

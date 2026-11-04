@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionCharacterIds, getSessionFromRequest } from "@/lib/auth/session";
+import { getSdeBuildNumber } from "@/cache/services/sdeCache";
+import { createEtag, matchesIfNoneMatch } from "@/lib/server/etag";
 import { getCollectionFacilities } from "@/lib/auth/tokensStore";
 import {
   getKnownMarketStructureLocations,
@@ -43,7 +45,16 @@ export async function GET(request: Request) {
   const language: SdeLanguage = isSdeLanguage(requestedLanguage) ? requestedLanguage : "en";
   if (parsed.data.catalogue === "true") {
     try {
-      return NextResponse.json({ items: await getStationLocations(language) });
+      const buildNumber = await getSdeBuildNumber();
+      const etag = createEtag(JSON.stringify({ buildNumber, language }));
+      const headers = {
+        ETag: etag,
+        "Cache-Control": "public, max-age=0, must-revalidate",
+      };
+      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      return NextResponse.json({ items: await getStationLocations(language) }, { headers });
     }
     catch (error) {
       return NextResponse.json(

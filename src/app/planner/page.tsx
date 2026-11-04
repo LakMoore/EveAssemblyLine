@@ -662,6 +662,11 @@ function Planner() {
   useEffect(() => {
     let cancelled = false;
     let activeCharacterIds = new Set<number>();
+    let assetRevision = 0;
+    /** Reads cancellation after asynchronous work without retaining an earlier narrowed value. */
+    function isAssetLoadCancelled(): boolean {
+      return cancelled;
+    }
     const loadKey = `${language}:${simulationCharactersLoadAttempt}`;
     void loadClientSession()
       .then(async (session) => {
@@ -674,10 +679,13 @@ function Planner() {
           });
           return;
         }
-        const [assets, loadedJobs] = await Promise.all([
+        const revision = assetRevision;
+        const [loadedAssets, loadedJobs] = await Promise.all([
           loadClientAssets(language),
           loadClientJobs(),
         ]);
+        const assets = revision === assetRevision ? loadedAssets : await loadClientAssets(language);
+        if (isAssetLoadCancelled()) return;
         setClientAssets(assets);
         setJobs(loadedJobs);
         setCorporationSources(assets.corporationSources ?? []);
@@ -735,6 +743,7 @@ function Planner() {
         });
       });
     const handleRefresh = (event: Event) => {
+      const revision = ++assetRevision;
       const detail = (event as CustomEvent<ClientRefreshEventDetail>).detail;
       void Promise
         .all([
@@ -743,7 +752,7 @@ function Planner() {
           detail.jobs ? Promise.resolve(detail.jobs) : loadClientJobs(),
         ])
         .then(([state, assets, loadedJobs]) => {
-          if (cancelled) return;
+          if (cancelled || revision !== assetRevision) return;
           setClientAssets(assets);
           setJobs(loadedJobs);
           setCorporationSources(assets.corporationSources ?? []);
@@ -772,10 +781,21 @@ function Planner() {
           });
         });
     };
+    const handleFacilitiesChanged = () => {
+      const revision = ++assetRevision;
+      void loadClientAssets(language)
+        .then((assets) => {
+          if (cancelled || revision !== assetRevision) return;
+          setClientAssets(assets);
+        })
+        .catch(() => undefined);
+    };
     window.addEventListener("assembly-line-esi-refreshed", handleRefresh);
+    window.addEventListener("assembly-line-facilities-changed", handleFacilitiesChanged);
     return () => {
       cancelled = true;
       window.removeEventListener("assembly-line-esi-refreshed", handleRefresh);
+      window.removeEventListener("assembly-line-facilities-changed", handleFacilitiesChanged);
     };
   }, [language, simulationCharactersLoadAttempt]);
 
@@ -897,10 +917,11 @@ function Planner() {
   useEffect(() => {
     let cancelled = false;
     /** Reads effect cancellation after awaits, when cleanup may have changed it. */
-    function isLocationLoadCancelled(): boolean {
-      return cancelled;
+    function isLocationLoadCancelled(revision: number): boolean {
+      return cancelled || revision !== locationLoadRevision;
     }
-    async function loadLocationOptions(reload = false) {
+    let locationLoadRevision = 0;
+    async function loadLocationOptions(revision: number, reload = false) {
       setAreLocationOptionsLoaded(false);
       setAreLocalLocationOptionsLoaded(false);
       setLocationOptionsLoadError(null);
@@ -908,7 +929,7 @@ function Planner() {
         loadPlannerLocations(),
         loadStockRecords(),
       ]);
-      if (isLocationLoadCancelled()) return;
+      if (isLocationLoadCancelled(revision)) return;
       // Manual nominations remain selectable without an authenticated asset snapshot.
       const manualLocations: StockLocationOption[] = stockRecords.flatMap((record) => {
         if (record.source !== undefined || record.structureId === null) return [];
@@ -929,14 +950,15 @@ function Planner() {
       });
       setCachedAssetLocations(manualLocations);
       const stations = await fetchStationLocations(language);
-      if (isLocationLoadCancelled()) return;
+      if (isLocationLoadCancelled(revision)) return;
       setCachedAssetLocations([...stations, ...manualLocations]);
       setAreLocalLocationOptionsLoaded(true);
       const [data, productionGroups] = await Promise.all([
         loadClientAssets(language, reload).catch(() => null),
         fetchProductionGroups(language).catch(() => []),
       ]);
-      if (isLocationLoadCancelled()) return;
+      if (isLocationLoadCancelled(revision)) return;
+      if (data) setClientAssets(data);
       const assetLocations = data
         ? groupClientAssetsByLocation(filterClientAssetsForPlanning(data))
         : [];
@@ -1041,17 +1063,10 @@ function Planner() {
       setAreLocationOptionsLoaded(true);
     }
 
-    void loadLocationOptions().catch(() => {
-      if (!cancelled) {
-        setLocationOptions([]);
-        setAreLocalLocationOptionsLoaded(true);
-        setLocationOptionsLoadError("Could not load saved locations. Reload Planner to try again.");
-        setAreLocationOptionsLoaded(true);
-      }
-    });
     function handleFacilitiesRefresh() {
-      void loadLocationOptions(false).catch(() => {
-        if (!cancelled) {
+      const revision = ++locationLoadRevision;
+      void loadLocationOptions(revision).catch(() => {
+        if (!isLocationLoadCancelled(revision)) {
           setLocationOptions([]);
           setAreLocalLocationOptionsLoaded(true);
           setLocationOptionsLoadError(
@@ -1061,10 +1076,13 @@ function Planner() {
         }
       });
     }
+    handleFacilitiesRefresh();
     window.addEventListener("assembly-line-esi-refreshed", handleFacilitiesRefresh);
+    window.addEventListener("assembly-line-facilities-changed", handleFacilitiesRefresh);
     return () => {
       cancelled = true;
       window.removeEventListener("assembly-line-esi-refreshed", handleFacilitiesRefresh);
+      window.removeEventListener("assembly-line-facilities-changed", handleFacilitiesRefresh);
     };
   }, [knownStructures, language]);
 

@@ -14,18 +14,15 @@ import type {
   IndustryInstallationTypesRecord,
   IndustryModifierSourcesRecord,
   IndustryTargetFiltersRecord,
-  MapMoonsRecord,
-  MapPlanetsRecord,
   MapSolarSystemsRecord,
   MarketGroupsRecord,
-  NpcCorporationsRecord,
   NpcStationsRecord,
-  StationOperationsRecord,
   TypeDogmaRecord,
   TypeBonusRecord,
   TypesRecord,
   TypeMaterialsRecord,
 } from "./generated";
+import { z } from "zod";
 
 const processedDir = resolve("sde/processed");
 const rigSizeAttribute = 1547;
@@ -68,6 +65,30 @@ const skillPrerequisitesByTypeId = new Map<number, SkillPrerequisite[]>();
 const bonusDogmaAttributesById = new Map<number, DogmaAttributesRecord>();
 const dogmaAttributeById = new Map<number, DogmaAttributesRecord>();
 const loadPromises = new Map<string, Promise<unknown>>();
+const localizedStationNameSchema = z.record(z.string(), z.string());
+const stationNamingIndexSchema = z.object({
+  version: z.literal(1),
+  corporations: z.array(
+    z.object({ _key: z.number().int().positive(), name: localizedStationNameSchema }),
+  ),
+  operations: z.array(
+    z.object({ _key: z.number().int().positive(), operationName: localizedStationNameSchema }),
+  ),
+  planets: z.array(
+    z.object({
+      _key: z.number().int().positive(),
+      uniqueName: localizedStationNameSchema.optional(),
+    }),
+  ),
+  moons: z.array(
+    z.object({
+      _key: z.number().int().positive(),
+      orbitID: z.number().int().positive(),
+      orbitIndex: z.number().int().nonnegative(),
+      uniqueName: localizedStationNameSchema.optional(),
+    }),
+  ),
+});
 
 function records<T>(file: string) {
   const path = join(processedDir, file);
@@ -114,32 +135,28 @@ function getOnce<T>(name: string, get: () => T) {
   return promise;
 }
 
-/** Returns cached SDE records used to construct localized NPC station names without ESI. */
+/** Returns the compact, station-referenced naming index produced during SDE preparation. */
 export function getStationNamingData() {
   return getOnce(
     "stationNaming",
     () => {
-      const corporations = records<NpcCorporationsRecord>("npcCorporations.json");
-      const operations = records<StationOperationsRecord>("stationOperations.json");
-      const planets = records<MapPlanetsRecord>("mapPlanets.json");
-      const moons = records<MapMoonsRecord>("mapMoons.json");
-      if (!corporations.length || !operations.length || !planets.length || !moons.length) {
+      const path = join(processedDir, "stationNaming.json");
+      if (!existsSync(path)) {
         throw new Error("SDE station naming data is missing. Run npm run sde:prepare.");
       }
+      const parsed = stationNamingIndexSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
+      if (!parsed.success) {
+        throw new Error("Processed station naming data is invalid. Run npm run sde:prepare.");
+      }
+      const { corporations, operations, planets, moons } = parsed.data;
       return {
-        corporations: new Map(corporations.map((record) => [record._key, { name: record.name }])),
-        operations: new Map(
-          operations.map((record) => [record._key, { operationName: record.operationName }]),
-        ),
-        planets: new Map(planets.map((record) => [record._key, { uniqueName: record.uniqueName }])),
+        corporations: new Map(corporations.map(({ _key, name }) => [_key, { name }])),
+        operations: new Map(operations.map(({ _key, operationName }) => [_key, { operationName }])),
+        planets: new Map(planets.map(({ _key, uniqueName }) => [_key, { uniqueName }])),
         moons: new Map(
-          moons.map((record) => [
-            record._key,
-            {
-              orbitID: record.orbitID,
-              orbitIndex: record.orbitIndex,
-              uniqueName: record.uniqueName,
-            },
+          moons.map(({ _key, orbitID, orbitIndex, uniqueName }) => [
+            _key,
+            { orbitID, orbitIndex, uniqueName },
           ]),
         ),
       };

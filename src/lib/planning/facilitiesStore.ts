@@ -11,8 +11,8 @@ import {
 } from "./facilities";
 import type { KnownStructure } from "./preferences";
 import type { SdeLanguage } from "@/lib/reference/languages";
-import { loadEndpointRecord, saveEndpointResponse } from "@/lib/client/refreshCache";
-import { loadClientSession } from "@/lib/client/requestCache";
+import { loadClientSession, invalidateClientAssetRequests } from "@/lib/client/requestCache";
+import { facilitiesCache, facilityResponseSchema } from "@/lib/client/facilitiesCache";
 
 const localStorageKey = "assembly-line-facilities";
 
@@ -49,40 +49,18 @@ export async function fetchFacilityResponse(
   reload = false,
   language: SdeLanguage = "en",
 ): Promise<FacilityResponse | null> {
-  const cacheKey = `facilities:${language}`;
   try {
-    const cached = await loadCachedFacilityResponse(language);
-    if (!reload && cached) return cached;
-    if (!(await loadClientSession()).authenticated) return cached;
-    const response = await fetch(
-      `/api/facilities?language=${language}`,
-      {
-        credentials: "same-origin",
-      },
+    const session = await loadClientSession();
+    if (!session.authenticated || !session.snapshotScope || !session.collectionId) return null;
+    return await facilitiesCache.load(
+      { snapshotScope: session.snapshotScope, collectionId: session.collectionId },
+      language,
+      reload,
     );
-    if (!response.ok) return cached;
-    const data = (await response.json()) as FacilityResponse;
-    await saveEndpointResponse(cacheKey, `/api/facilities?language=${language}`, data);
-    return data;
   }
   catch {
-    return loadCachedFacilityResponse(language);
+    return null;
   }
-}
-
-async function loadCachedFacilityResponse(language: SdeLanguage) {
-  for (const key of [
-    `facilities:${language}`,
-    "facilities",
-    ...(language === "en" ? [] : ["facilities:en"]),
-  ]) {
-    try {
-      const cached = await loadEndpointRecord<FacilityResponse>(key);
-      if (cached) return cached.data;
-    }
-    catch {}
-  }
-  return null;
 }
 
 export function facilitySettingsFromStructures(
@@ -170,25 +148,49 @@ export function facilitySettingsFromStructures(
 
 export async function publishFacilities(
   payload: FacilitySettingsPayload,
+  language: SdeLanguage = "en",
 ): Promise<FacilitySettingsPayload> {
   cacheFacilities(payload);
   try {
-    if (!(await loadClientSession()).authenticated) return payload;
+    const session = await loadClientSession();
+    if (!session.authenticated || !session.snapshotScope || !session.collectionId) return payload;
     const response = await fetch(
-      "/api/facilities",
+      `/api/facilities?language=${language}`,
       {
         method: "POST",
         credentials: "same-origin",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-facility-collection": session.collectionId,
+        },
         body: JSON.stringify(payload),
       },
     );
-    if (!response.ok) return payload;
-    const responseBody = (await response.json()) as FacilityResponse;
-    await saveEndpointResponse("facilities", "/api/facilities", responseBody);
+    if (!response.ok) throw new Error("Could not save facility settings. Try again.");
+    try {
+      const responseBody = facilityResponseSchema.safeParse(await response.json());
+      if (!responseBody.success) throw new Error("The server returned invalid facilities.");
+      await facilitiesCache.publish(
+        { snapshotScope: session.snapshotScope, collectionId: session.collectionId },
+        language,
+        responseBody.data,
+      );
+    }
+    catch {
+      await facilitiesCache
+        .discard({ snapshotScope: session.snapshotScope, collectionId: session.collectionId })
+        .catch(() => undefined);
+      throw new Error(
+        "Facility settings were saved, but the browser cache could not be updated. Reload Structures to retry.",
+      );
+    }
+    finally {
+      invalidateClientAssetRequests();
+      window.dispatchEvent(new CustomEvent("assembly-line-facilities-changed"));
+    }
     return payload;
   }
-  catch {
-    return payload;
+  catch (error) {
+    throw new Error(error instanceof Error ? error.message : "Could not save facility settings.");
   }
 }

@@ -1,5 +1,5 @@
 import { createReadStream, existsSync, readFileSync } from "node:fs";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { jsonrepair } from "jsonrepair";
@@ -7,6 +7,7 @@ import { jsonrepair } from "jsonrepair";
 const rawDir = resolve(".next/cache/assemblyline-sde/raw");
 const processedDir = resolve("sde/processed");
 const excludedTypeFields = new Set(["description"]);
+const streamedStationNamingTables = new Set(["mapMoons", "mapPlanets"]);
 
 async function parseJsonl(
   filePath: string,
@@ -88,6 +89,12 @@ async function main() {
   ];
   const publishedTypeIds = new Set<number>();
   for (const file of orderedFiles) {
+    const tableName = basename(file, ".jsonl");
+    if (streamedStationNamingTables.has(tableName)) {
+      await rm(join(processedDir, `${tableName}.json`), { force: true });
+      console.log(`Deferred ${file} to the station naming index stream.`);
+      continue;
+    }
     const isTypesFile = basename(file, ".jsonl") === "types";
     const isBlueprintsFile = basename(file, ".jsonl") === "blueprints";
     const records = await parseJsonl(
