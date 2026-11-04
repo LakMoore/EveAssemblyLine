@@ -3470,7 +3470,7 @@ function SimulationActivityTab({
   const [manufacturingRunDisplay, setManufacturingRunDisplay] = useState<
     "total" | "installable" | "schedule"
   >("total");
-  const [solveMode, setSolveMode] = useState<ClientSimulationSolveMode>("schedule");
+  const [solveMode, setSolveMode] = useState<ClientSimulationSolveMode | "total" | null>(null);
   const [targetTime, setTargetTime] = useState("24");
   const [protectReactionMaterialBonus, setProtectReactionMaterialBonus] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
@@ -3506,7 +3506,20 @@ function SimulationActivityTab({
         : undefined,
     [industryJobs, stock, tab, visibleReactionFormulaStock],
   );
-  const effectiveSolveMode = tab === "react" ? solveMode : "available-slots";
+  const enabledJobIds = useMemo(
+    () =>
+      new Set(
+        jobs.filter((job) => includedRows[`${tab}:${job.jobId}`] ?? true).map((job) => job.jobId),
+      ),
+    [includedRows, jobs, tab],
+  );
+  const scheduledActivity = useMemo(
+    () => scheduledSimulationActivity(jobs, enabledJobIds),
+    [enabledJobIds, jobs],
+  );
+  const scheduleHasRuns = [...scheduledActivity.values()].some(({ runs }) => runs > 0);
+  const effectiveSolveMode =
+    tab === "react" ? (solveMode ?? (scheduleHasRuns ? "schedule" : "total")) : "available-slots";
   const baseScheduleRevision = [
     simulationInputRevision,
     effectiveSolveMode,
@@ -3531,19 +3544,12 @@ function SimulationActivityTab({
       .map(([locationId, bonus]) => `${locationId}:${bonus}`),
   ].join("|");
   const scheduleRevision = [baseScheduleRevision, ...jobs.map((job) => job.jobId).sort()].join("|");
-  const enabledJobIds = useMemo(
-    () =>
-      new Set(
-        jobs.filter((job) => includedRows[`${tab}:${job.jobId}`] ?? true).map((job) => job.jobId),
-      ),
-    [includedRows, jobs, tab],
-  );
   const schedules = useMemo(
     () =>
-      !showScheduling
+      !showScheduling || effectiveSolveMode === "total"
         ? new Map<string, ClientSimulationSchedule>()
         : effectiveSolveMode === "schedule"
-          ? scheduledSimulationActivity(jobs, enabledJobIds)
+          ? scheduledActivity
           : solveSimulationActivity(
               jobs,
               availableSlots,
@@ -3576,6 +3582,7 @@ function SimulationActivityTab({
       tab,
       targetTime,
       showScheduling,
+      scheduledActivity,
     ],
   );
   const metricJobs = locationSystemIdsById
@@ -3642,7 +3649,7 @@ function SimulationActivityTab({
     }
   }
 
-  function handleSolveModeChange(value: ClientSimulationSolveMode | null) {
+  function handleSolveModeChange(value: (ClientSimulationSolveMode | "total") | null) {
     if (value === null) return;
     const nextMode = value;
     if (
@@ -3794,23 +3801,26 @@ function SimulationActivityTab({
                 >
                   Solve for
                 </Label>
-                <Select value={solveMode} onValueChange={handleSolveModeChange}>
+                <Select value={effectiveSolveMode} onValueChange={handleSolveModeChange}>
                   <SelectTrigger
                     id={`${instanceId}-${tab}-solve-mode`}
                     aria-label={`${activityLabel} solve mode`}
                     className="min-w-44"
                   >
                     <SelectValue>
-                      {solveMode === "schedule"
-                        ? "schedule"
-                        : solveMode === "available-slots"
-                          ? "available slots"
-                          : solveMode === "run-time-hours"
-                            ? "run time (hours)"
-                            : "run time (days)"}
+                      {effectiveSolveMode === "total"
+                        ? "Total"
+                        : effectiveSolveMode === "schedule"
+                          ? "schedule"
+                          : effectiveSolveMode === "available-slots"
+                            ? "available slots"
+                            : effectiveSolveMode === "run-time-hours"
+                              ? "run time (hours)"
+                              : "run time (days)"}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="total">Total</SelectItem>
                     <SelectItem value="schedule">schedule</SelectItem>
                     <SelectItem value="available-slots">available slots</SelectItem>
                     <SelectItem value="run-time-hours">run time (hours)</SelectItem>
