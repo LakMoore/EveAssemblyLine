@@ -322,8 +322,9 @@ Routine owner refreshes must not enumerate all character or token records. Direc
 indexed `value.corporationId` field, preserving requester priority and cross-collection consent rules.
 Document reads are deduplicated within each request, with mutation invalidation and fresh token
 recovery reads. Session-scoped refresh batch IDs share facility calculations without retaining tokens.
-Collection membership repair belongs in the versioned deployment migration, not a read-time fallback;
-expired pending authorization cleanup belongs in explicit maintenance, not merge creation.
+Collection membership is read from the durable collection record and maintained by auth workflows;
+production membership repair is complete. Expired pending authorization cleanup belongs in explicit
+maintenance, not merge creation.
 
 ## 4.1 Auth and asset storage model (`src/lib/auth/model.ts`)
 

@@ -10,7 +10,6 @@ import {
   selectCorporationDirector,
 } from "./tokensStore";
 import type { Storage } from "../storage";
-import { migrateCollectionMembership } from "../../../scripts/migrate-collection-membership";
 import { cleanupExpiredAuth } from "../../../scripts/cleanup-expired-auth";
 
 function character(
@@ -175,7 +174,7 @@ void test("shared Director selection enforces consent without reading ineligible
   assert.deepEqual(fixture.reads, ["corporation:100"]);
 });
 
-/** Implements isolated atomic writes and records point reads; scans require explicit migration mode. */
+/** Implements isolated atomic writes and records point reads for collection and maintenance tests. */
 function collectionStorage(initial: Record<string, unknown>, allowScan = false) {
   const records = new Map(Object.entries(initial));
   const reads: string[] = [];
@@ -276,39 +275,6 @@ void test("collection merging reads only source members and preserves token over
       .authorizationWarningAcknowledgedAt,
     "2026-01-01",
   );
-});
-
-void test("membership migration repairs stale members once and skips later scans", async () => {
-  const fixture = collectionStorage(
-    {
-      collections: [collection("one", [10, 20])],
-      "character:10": character(10, { collectionId: "one" }),
-      "character:20": character(20, { collectionId: "two" }),
-    },
-    true,
-  );
-  await migrateCollectionMembership(fixture.storage, true);
-  const result = await getCollections(fixture.storage);
-  assert.deepEqual(
-    result.map((entry) => [entry.collectionId, entry.characterIds]),
-    [
-      ["one", [10]],
-      ["two", [20]],
-    ],
-  );
-  fixture.reads.length = 0;
-  assert.equal((await migrateCollectionMembership(fixture.storage, true)).skipped, true);
-  assert.deepEqual(fixture.reads, ["migration:collection-membership:v1"]);
-});
-
-void test("membership migration retains malformed records and does not mark completion", async () => {
-  const fixture = collectionStorage({ "character:10": { characterId: "broken" } }, true);
-  await assert.rejects(
-    migrateCollectionMembership(fixture.storage, true),
-    /Malformed character:10/,
-  );
-  assert.deepEqual(fixture.records.get("character:10"), { characterId: "broken" });
-  assert.equal(fixture.records.has("migration:collection-membership:v1"), false);
 });
 
 void test("explicit pending cleanup preserves live and malformed records and defaults to dry run", async () => {

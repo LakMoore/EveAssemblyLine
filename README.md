@@ -199,16 +199,9 @@ session can always refresh that Director's corporation when the required scopes 
 4. Select a database location close to the App Hosting backend and confirm **Create**. The default `(default)` database is sufficient.
 5. Open **Project settings > Service accounts** and identify the service account used by the App Hosting backend. Grant it a Firestore role such as **Cloud Datastore User** (`roles/datastore.user`) at the project level if it does not already have access.
 6. Confirm the App Hosting backend service account can create, read, and delete objects in the default Firebase Storage bucket.
-7. Roll out the App Hosting backend. The configured App Hosting build prepares SDE data and runs the required migrations before `next build`; plain `npm run build` does not run database migrations.
+7. Roll out the App Hosting backend. The configured App Hosting build prepares SDE data before `next build`.
 
 For local ADC setup, install the Google Cloud CLI, run `gcloud auth application-default login`, set `FIREBASE_PROJECT_ID` in `.env.local`, and run the app from the application root. Do not use production credentials for local experiments; use a separate Firebase project or the Firestore emulator.
-
-If existing plan logs were created before the Cloud Storage migration, run the migration from the application root. It is a dry run by default:
-
-```bash
-npm run migrate-plan-request-logs
-npm run migrate-plan-request-logs -- --apply
-```
 
 Plan logs can be culled with a dry run first. The default retention period is 30 days; use
 `--days=N` to choose another period. Cloud Storage objects are deleted before their Firestore
@@ -218,21 +211,6 @@ metadata, and failed deletions are reported:
 npm run cleanup-plan-request-logs -- --days=30
 npm run cleanup-plan-request-logs -- --days=30 --apply
 ```
-
-### Migrate corporation settings
-
-Collection corporation support and planning-source settings are stored in the collection record. The
-App Hosting build runs the idempotent migration before compiling the application. For a local
-deployment or a database change, run a dry run first, then apply it with credentials for the target
-Firestore project:
-
-```bash
-npm run migrate-corporation-settings
-npm run migrate-corporation-settings -- --apply
-```
-
-Malformed collection records and corporation settings are retained and reported by the migration;
-they are not silently discarded.
 
 ### Firestore read control
 
@@ -247,19 +225,9 @@ also sends a UUID batch ID: facility calculations are shared for that session, b
 saved collection settings, with a five-minute expiry and a 100-batch process limit. No access or
 refresh tokens are retained in the batch cache. A new refresh uses a new batch ID.
 
-Collection membership is repaired by a one-way, transactional migration before the new application
-is deployed. For deployments outside App Hosting, run it before starting this version:
-
-```bash
-npm run migrate-collection-membership
-npm run migrate-collection-membership -- --apply
-```
-
-It preserves collection settings, assigns unowned characters a collection, removes stale membership,
-and aborts without discarding malformed records. Successful apply records a completion marker, so
-later deployments perform one marker read rather than scanning characters again. The corporation
-refresh opt-in and plan-log migrations also skip completed scans; retained malformed records prevent
-completion being marked. Do not remove migration markers during routine operation.
+Collection membership is read from the durable `collections` document; runtime reads do not rebuild
+it by scanning character records. The production membership repair has completed and is not part of
+the deployment pipeline.
 
 Consumed SSO/merge records are deleted rather than stored as null. Expired abandoned records and old
 null records are cleaned only by this explicit maintenance command, never during a user request:
