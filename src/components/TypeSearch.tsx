@@ -213,6 +213,7 @@ export default function TypeSearch({
                         typeId={item.typeId}
                         typeName={item.shipName}
                         linkPath={item.fittingSource ? null : undefined}
+                        nativeImage
                         variation={resultVariation(item.category)}
                       />
                     </ComboboxItem>

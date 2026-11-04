@@ -358,6 +358,26 @@ function getReconciledExcludedLocationIds(
 }
 
 /**
+ * Loads saved stockpiles, or creates the primary destination from the legacy build list.
+ *
+ * @param language The SDE language used for item names.
+ * @returns Localized stockpiles without waiting for facility-dependent enrichment.
+ */
+async function loadInitialPlannerStockpiles(language: SdeLanguage): Promise<ClientPlanStockpile[]> {
+  const savedStockpiles = await loadPlannerStockpiles();
+  if (savedStockpiles !== null) {
+    return Promise.all(
+      savedStockpiles.map(async (stockpile) => ({
+        ...stockpile,
+        items: await localizeItems(stockpile.items, language),
+      })),
+    );
+  }
+  const localizedItems = await localizeItems(await loadBuildList(), language);
+  return [createPlannerStockpile(defaultLocations, localizedItems, "Primary destination")];
+}
+
+/**
  * Waits until the browser has had an opportunity to paint the current React update.
  *
  * @returns A promise that resolves after the next paint.
@@ -824,51 +844,31 @@ function Planner() {
       },
     );
     Promise
-      .all([loadExcludedLocationIds(), loadPlannerStockpiles()])
-      .then(async ([loadedExcludedLocationIds, savedStockpiles]) => {
-        setExcludedLocationIds(loadedExcludedLocationIds);
-        if (savedStockpiles !== null) {
-          const localizedStockpiles = await Promise.all(
-            savedStockpiles.map(async (stockpile) => ({
-              ...stockpile,
-              items: await localizeItems(stockpile.items, language),
-            })),
-          );
-          const enrichedStockpiles = await refreshPlannerStockpileEfficiencies(
-            language,
-            localizedStockpiles,
-          );
-          setStockpiles(enrichedStockpiles);
-          const nextExcludedLocationIds = getReconciledExcludedLocationIds(
-            enrichedStockpiles,
-            loadedExcludedLocationIds,
-          );
-          if (nextExcludedLocationIds.length !== loadedExcludedLocationIds.length) {
-            setExcludedLocationIds(nextExcludedLocationIds);
-            void saveExcludedLocationIds(nextExcludedLocationIds);
-          }
-          setItems(enrichedStockpiles[0]?.items ?? []);
-          return;
-        }
-        const savedItems = await loadBuildList();
-        const localizedItems = await localizeItems(savedItems, language);
-        const initialStockpiles = [
-          createPlannerStockpile(defaultLocations, localizedItems, "Primary destination"),
-        ];
-        const enrichedStockpiles = await refreshPlannerStockpileEfficiencies(
-          language,
-          initialStockpiles,
-        );
-        setItems(localizedItems);
-        setStockpiles(enrichedStockpiles);
+      .all([loadExcludedLocationIds(), loadInitialPlannerStockpiles(language)])
+      .then(([loadedExcludedLocationIds, loadedStockpiles]) => {
         const nextExcludedLocationIds = getReconciledExcludedLocationIds(
-          enrichedStockpiles,
+          loadedStockpiles,
           loadedExcludedLocationIds,
         );
+        setExcludedLocationIds(nextExcludedLocationIds);
         if (nextExcludedLocationIds.length !== loadedExcludedLocationIds.length) {
-          setExcludedLocationIds(nextExcludedLocationIds);
           void saveExcludedLocationIds(nextExcludedLocationIds);
         }
+        setItems(loadedStockpiles[0]?.items ?? []);
+        setStockpiles(loadedStockpiles);
+        // Efficiencies can wait on facilities, so they fill in after stockpiles render.
+        void refreshPlannerStockpileEfficiencies(language, loadedStockpiles).then(
+          (enrichedStockpiles) => {
+            const enrichedById = new Map(
+              enrichedStockpiles.map((stockpile) => [stockpile.id, stockpile]),
+            );
+            setStockpiles((current) =>
+              current.map((stockpile) =>
+                mergePlannerStockpileEfficiencies(stockpile, enrichedById.get(stockpile.id)),
+              ),
+            );
+          },
+        );
       })
       .catch(() => {
         setItems([]);
@@ -1109,7 +1109,7 @@ function Planner() {
           language,
           stockpilesWithoutEfficiencies,
           false,
-          { facilities: clientAssets?.facilities ?? [] },
+          clientAssets ? { facilities: clientAssets.facilities ?? [] } : undefined,
         );
         if (
           refreshed.some(

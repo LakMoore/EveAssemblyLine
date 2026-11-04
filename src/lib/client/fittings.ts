@@ -11,6 +11,27 @@ import { fetchTypeMetadata } from "@/lib/reference/types";
 import type { SdeLanguage } from "@/lib/reference/languages";
 import type { TypeSearchResult } from "@/components/TypeSearch";
 
+const fittingListRequests = new Map<string, Promise<z.infer<typeof fittingListSchema>>>();
+
+/** Reads the shared persistent fitting list, fetching and saving it only when absent. */
+export function loadFittings(
+  scope: string,
+  collectionId: string,
+  services = { cached: loadCachedFittings, fetch: fetchFittings },
+): Promise<z.infer<typeof fittingListSchema>> {
+  const key = JSON.stringify([scope, collectionId]);
+  const pending = fittingListRequests.get(key);
+  if (pending) return pending;
+  const request = services
+    .cached(scope, collectionId)
+    .then((cached) => cached ?? services.fetch(scope, collectionId))
+    .finally(() => {
+      if (fittingListRequests.get(key) === request) fittingListRequests.delete(key);
+    });
+  fittingListRequests.set(key, request);
+  return request;
+}
+
 /** Searches only the authenticated collection's fitting names and supplies hull identities. */
 export async function searchStockpileFittings(
   query: string,
@@ -20,7 +41,7 @@ export async function searchStockpileFittings(
   if (!session.authenticated || !session.snapshotScope || !session.collectionId) return [];
   const scope = session.snapshotScope;
   const collectionId = session.collectionId;
-  const data = await fetchFittings(scope, collectionId);
+  const data = await loadFittings(scope, collectionId);
   const normalizedQuery = query.normalize("NFKC").toLocaleLowerCase();
   const matches = data.fittings.filter((fitting) =>
     fitting.name.normalize("NFKC").toLocaleLowerCase().includes(normalizedQuery),
@@ -165,9 +186,8 @@ async function updateCachedLibrary(
   removedId?: string,
 ): Promise<void> {
   const cached = await loadCachedFittings(scope, collectionId);
-  const fittings = (cached?.fittings ?? []).filter(
-    (entry) => entry.id !== (fitting?.id ?? removedId),
-  );
+  if (!cached) return;
+  const fittings = cached.fittings.filter((entry) => entry.id !== (fitting?.id ?? removedId));
   if (fitting) {
     const { items: _items, description: _description, ...summary } = fitting;
     fittings.push(summary);

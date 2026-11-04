@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { NoPrefetchLink } from "@/components/NoPrefetchLink";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type SyntheticEvent } from "react";
 import { eveTypeImageUrl } from "@/lib/eve/imageServer";
 import { cn } from "@/lib/utils";
 import CopyableText from "@/components/CopyableText";
@@ -15,6 +15,7 @@ type TypeIdentityProps = {
   subline?: ReactNode;
   typeId: number;
   imageSize?: number;
+  nativeImage?: boolean;
   variation?: "icon" | "render" | "bp" | "bpc" | "relic";
   blueprintType?: "bpo" | "bpc";
   linkPath?: string | null;
@@ -32,6 +33,7 @@ export default function TypeIdentity({
   subline,
   typeId,
   imageSize = 32,
+  nativeImage = false,
   variation = "icon",
   blueprintType,
   linkPath = "assets",
@@ -54,23 +56,31 @@ export default function TypeIdentity({
           typeId: String(typeId),
         }).toString()}${linkHash ? `#${encodeURIComponent(linkHash)}` : ""}`;
 
+  const imageProps = {
+    className: styles.image,
+    src: eveTypeImageUrl(typeId, activeVariation),
+    alt: "",
+    width: imageSize,
+    height: imageSize,
+    style: { width: imageSize, height: imageSize },
+    onError: (event: SyntheticEvent<HTMLImageElement>) => {
+      if (variation !== "render" && variation !== "relic") return;
+      const failedSrc = new URL(event.currentTarget.currentSrc);
+      const failedImageUrl = nativeImage ? failedSrc.href : failedSrc.searchParams.get("url");
+      if (failedImageUrl === eveTypeImageUrl(typeId, activeVariation)) {
+        setUseIconFallback(true);
+      }
+    },
+  };
+
   return (
     <div className={cn(styles.identity, "items-center", className)}>
-      <Image
-        className={styles.image}
-        src={eveTypeImageUrl(typeId, activeVariation)}
-        alt=""
-        width={imageSize}
-        height={imageSize}
-        style={{ width: imageSize, height: imageSize }}
-        onError={(event) => {
-          if (variation !== "render" && variation !== "relic") return;
-          const failedImageUrl = new URL(event.currentTarget.currentSrc).searchParams.get("url");
-          if (failedImageUrl === eveTypeImageUrl(typeId, activeVariation)) {
-            setUseIconFallback(true);
-          }
-        }}
-      />
+      {nativeImage ? (
+        // eslint-disable-next-line @next/next/no-img-element -- Native images avoid Next's failed-image src resets in search results.
+        <img {...imageProps} alt="" loading="lazy" decoding="async" />
+      ) : (
+        <Image {...imageProps} alt="" />
+      )}
       <span className={styles.details}>
         <span className={styles.nameRow}>
           {linkHref && navigateInPlace ? (

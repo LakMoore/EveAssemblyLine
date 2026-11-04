@@ -33,6 +33,7 @@ import {
   FittingRequestError,
   fetchFittings,
   fetchFitting,
+  loadFittings,
   loadCachedFittings,
   saveFitting,
   deleteFitting,
@@ -60,12 +61,14 @@ export default function FittingsPage() {
   const [deleting, setDeleting] = useState<SavedFitting | null>(null);
   const [pending, setPending] = useState("");
   const [reload, setReload] = useState(0);
+  const refreshRequested = useRef(false);
   const requestId = useRef(0);
 
   useEffect(() => {
     const currentRequest = ++requestId.current;
+    const shouldRefresh = refreshRequested.current;
     let active = true;
-    /** Hydrates only after authenticating the cache scope, then revalidates with the server. */
+    /** Reads the authenticated cache; only the Reload button requests server revalidation. */
     async function load(): Promise<void> {
       setLoading(true);
       setError("");
@@ -79,6 +82,7 @@ export default function FittingsPage() {
           setCollectionId("");
           setEditor(null);
           setDeleting(null);
+          refreshRequested.current = false;
           return;
         }
         setAuthenticated(true);
@@ -95,9 +99,12 @@ export default function FittingsPage() {
         if (currentRequest !== requestId.current) return;
         setFittings(cached?.fittings ?? []);
         setCollectionId(session.collectionId);
-        setStale(Boolean(cached));
-        const data = await fetchFittings(session.snapshotScope, session.collectionId);
+        setStale(false);
+        const data = shouldRefresh
+          ? await fetchFittings(session.snapshotScope, session.collectionId)
+          : await loadFittings(session.snapshotScope, session.collectionId);
         if (currentRequest !== requestId.current) return;
+        refreshRequested.current = false;
         setCollectionId(data.collectionId);
         setFittings(data.fittings);
         setStale(false);
@@ -238,6 +245,7 @@ export default function FittingsPage() {
             variant="outline"
             disabled={loading || Boolean(pending)}
             onClick={() => {
+              refreshRequested.current = true;
               setReload((value) => value + 1);
             }}
           >

@@ -4,6 +4,7 @@ import { getCollectionFacilities, saveCollectionFacilities } from "@/lib/auth/to
 import { normalizeFacilitySettings } from "@/lib/planning/facilities";
 import { calculateFacilities } from "@/lib/planning/facilitiesServer";
 import { createTimingScope, logTiming, type TimingScope } from "@/lib/server/timing";
+import { withStorageReadCache } from "@/lib/storageReadCache";
 
 async function loadFacilities(request: Request, timing: TimingScope) {
   const session = await getSessionFromRequest(request);
@@ -20,7 +21,7 @@ async function loadFacilities(request: Request, timing: TimingScope) {
 async function withTiming<T>(label: string, operation: (timing: TimingScope) => Promise<T>) {
   const timing = createTimingScope();
   try {
-    const result = await operation(timing);
+    const result = await withStorageReadCache(() => operation(timing));
     if (process.env.NODE_ENV === "development") logTiming(label, timing.complete());
     return result;
   }
