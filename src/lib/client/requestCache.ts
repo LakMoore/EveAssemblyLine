@@ -1004,7 +1004,11 @@ export function loadClientCharacters() {
   return loadClientSession().then((session) => session.characters ?? []);
 }
 
-export function loadClientCorporationSettings(reload = false) {
+/** Returns saved corporation selections, or an empty list when there is no authenticated session. */
+export async function loadClientCorporationSettings(reload = false) {
+  const session = await loadClientSession();
+  if (!session.authenticated) return [];
+
   if (reload) {
     corporationSettingsRequest = undefined;
     corporationSettingsResponse = undefined;

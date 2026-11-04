@@ -9,8 +9,68 @@ import {
   mergeClientOwnerStatuses,
   normalizeClientAssetsResponse,
   applyCorporationSettings,
+  invalidateClientCharacterData,
+  loadClientAssets,
+  loadClientCorporationSettings,
   loadClientSystemNames,
+  refreshClientSession,
 } from "./requestCache";
+
+void test("skips anonymous corporation settings and loads saved selections after sign-in", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: string[] = [];
+  let authenticated = false;
+  const settings = [
+    {
+      corporationId: 900,
+      supportEnabled: true,
+      directHangars: [{ rootLocationId: 600, locationFlag: "CorpSAG1" }],
+      containerItemIds: [44],
+    },
+  ];
+  invalidateClientCharacterData();
+  globalThis.fetch = (input) => {
+    assert.equal(typeof input, "string");
+    const url = input as string;
+    requests.push(url);
+    if (url === "/api/auth/session") {
+      return Promise.resolve(Response.json({ authenticated, characters: [] }));
+    }
+    assert.equal(url, "/api/auth/corp/settings");
+    assert.equal(authenticated, true);
+    return Promise.resolve(Response.json({ settings }));
+  };
+
+  try {
+    assert.deepEqual(await loadClientCorporationSettings(), []);
+    assert.deepEqual(await loadClientCorporationSettings(true), []);
+    const assets = await loadClientAssets("en");
+    assert.deepEqual(assets.assets, []);
+    assert.deepEqual(assets.facilities, []);
+    assert.deepEqual(assets.corporationSources, []);
+    assert.deepEqual(requests, ["/api/auth/session"]);
+
+    authenticated = true;
+    await refreshClientSession();
+    assert.deepEqual(
+      await Promise.all([loadClientCorporationSettings(), loadClientCorporationSettings()]),
+      [settings, settings],
+    );
+    assert.deepEqual(await loadClientCorporationSettings(), settings);
+    assert.deepEqual(
+      requests,
+      ["/api/auth/session", "/api/auth/session", "/api/auth/corp/settings"],
+    );
+
+    authenticated = false;
+    await refreshClientSession();
+    assert.deepEqual(await loadClientCorporationSettings(), []);
+  }
+  finally {
+    globalThis.fetch = originalFetch;
+    invalidateClientCharacterData();
+  }
+});
 
 void test("merges a refreshed owner without overwriting other owner statuses", () => {
   const current = [
