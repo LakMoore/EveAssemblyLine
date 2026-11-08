@@ -94,6 +94,8 @@ void test("keeps SDE stations and their systems in anonymous simulator facility 
     simulateSurplus: false,
     allowInterStockpileHauling: false,
     onlyIncludeTakeAccessAssets: false,
+    valuationMarket: { regionId: 10000002 },
+    valuationCloneState: "omega",
   });
   assert.ok(request);
   assert.deepEqual(
@@ -108,6 +110,19 @@ void test("keeps SDE stations and their systems in anonymous simulator facility 
     ],
   );
   assert.equal(request.simulation.schedulingEnabled, false);
+  assert.deepEqual(
+    request.valuationSettings?.facilities,
+    [
+      {
+        locationId: station.locationId,
+        systemId: station.systemId,
+        locationType: "station",
+        rigTypeIds: [],
+        taxRates: {},
+        costMultipliers: {},
+      },
+    ],
+  );
   assert.ok(simulatorRequestSchema.safeParse(request).success);
 });
 

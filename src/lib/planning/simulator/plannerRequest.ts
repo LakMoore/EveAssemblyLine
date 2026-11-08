@@ -12,6 +12,7 @@ import { expandStockpileItems } from "@/lib/planning/stockpileFittings";
 import { facilitySettingsName } from "@/lib/planning/facilities";
 import { formatLocationName } from "@/lib/reference/locationName";
 import type { SimulationAsset, SimulationIndustryOutputMarker } from "./types";
+import type { ValuationFacility, ValuationMarket } from "./valuationSnapshot";
 import { filterSimulationAssetsByTakeAccess, prepareSimulationAssets } from "./requestAssets";
 import {
   createSimulationCharacterProfiles,
@@ -22,6 +23,7 @@ import {
 
 /** Planner facility settings used to construct a simulator request. */
 export type PlanLocationOption = {
+  valuationFacility?: ValuationFacility;
   id: string;
   locationId: number;
   systemId: number;
@@ -42,6 +44,8 @@ export type PlanLocationOption = {
 
 /** Large request inputs that change independently of the simulator switches. */
 export type PlannerSimulationRequestBase = {
+  valuationMarket?: ValuationMarket;
+  valuationCloneState?: "omega" | "alpha" | "unknown";
   stockpiles: readonly ClientPlanStockpile[];
   stock: readonly PlanStockItem[];
   requestReady: boolean;
@@ -206,6 +210,73 @@ function toSimulationAsset(item: PlanStockItem): SimulationAsset {
   };
 }
 
+/** Includes only plan-used financial facilities, also when the pilot is offline. */
+function plannerValuationFacilities(
+  locations: readonly ActivityLocationOption[],
+  options: readonly PlanLocationOption[],
+  structures: readonly KnownStructure[],
+  usedLocationIds: ReadonlySet<number>,
+): ValuationFacility[] {
+  const computed = new Map(options.map((option) => [option.locationId, option.valuationFacility]));
+  const known = new Map(
+    structures.flatMap((structure) => {
+      const locationId = structure.esiStructureId ?? structure.plannerLocationId;
+      return locationId === undefined ? [] : [[locationId, structure] as const];
+    }),
+  );
+  return locations.flatMap((location) => {
+    if (!usedLocationIds.has(location.locationId) || location.systemId === undefined) return [];
+    const existing = computed.get(location.locationId);
+    if (existing) return [existing];
+    if (location.kind === "station") {
+      return [
+        {
+          locationId: location.locationId,
+          systemId: location.systemId,
+          locationType: "station" as const,
+          rigTypeIds: [],
+          taxRates: {},
+          costMultipliers: {},
+        },
+      ];
+    }
+    const structure = known.get(location.locationId);
+    if (!structure) return [];
+    const rates = structure.jobTypes;
+    return [
+      {
+        locationId: location.locationId,
+        systemId: location.systemId,
+        locationType: "structure" as const,
+        typeId: structure.typeId,
+        rigTypeIds: structure.rigTypeIds.filter((id) => id > 0),
+        securityStatus: structure.securityStatus,
+        settingsLastModified: structure.settingsLastModified,
+        costMultipliers: {},
+        taxRates: Object.fromEntries(
+          (
+            [
+              ["manufacturing", rates?.standard],
+              ["reaction", rates?.reactions],
+              ["copying", rates?.research],
+              ["invention", rates?.invention],
+              ["reprocessing", rates?.reprocessing],
+            ] as const
+          ).flatMap(([activity, rate]) => (rate === undefined ? [] : [[activity, rate / 100]])),
+        ),
+        manufacturingCapitalTaxRate: rates?.capital === undefined ? undefined : rates.capital / 100,
+        manufacturingSupercapitalTaxRate:
+          rates?.supercapital === undefined ? undefined : rates.supercapital / 100,
+        reactionTaxRates: {
+          biochemical: rates?.biochemical === undefined ? undefined : rates.biochemical / 100,
+          composite: rates?.composite === undefined ? undefined : rates.composite / 100,
+          hybrid: rates?.hybrid === undefined ? undefined : rates.hybrid / 100,
+        },
+      },
+    ];
+  });
+}
+
 /** Builds the exact simulator request from planner state in a worker-compatible module. */
 export function createPlannerSimulationRequest(
   input: PlannerSimulationRequestBase & PlannerSimulationRequestOptions,
@@ -262,6 +333,20 @@ export function createPlannerSimulationRequest(
 
   return {
     language: input.language,
+    ...(input.valuationMarket
+      ? {
+          valuationSettings: {
+            market: input.valuationMarket,
+            cloneState: input.valuationCloneState ?? "unknown",
+            facilities: plannerValuationFacilities(
+              sharedLocationOptions,
+              input.locationOptions,
+              input.knownStructures,
+              usedLocationIds,
+            ),
+          },
+        }
+      : {}),
     stockpiles: populatedStockpiles.map((stockpile) => ({
       ...stockpile,
       items: stockpile.items.map(({ typeId, quantity, me, te, fromCompression }) => ({

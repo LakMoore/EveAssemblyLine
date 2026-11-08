@@ -8,6 +8,7 @@ import type {
 } from "@/lib/planning/types";
 import type { SdeLanguage } from "@/lib/reference/languages";
 import type { simulationCalculationVersion } from "./etag";
+import type { ValuationSnapshot, ValuationSettings } from "./valuationSnapshot";
 
 /** Sanitized provenance needed to model an already-installed industry output. */
 export interface SimulationIndustryOutputMarker {
@@ -192,6 +193,8 @@ export interface SimulationHaulExclusion {
 
 /** Request accepted by the versioned simulator endpoint. */
 export interface SimulationRequestV1 {
+  valuation?: ValuationSnapshot;
+  valuationSettings?: ValuationSettings;
   language?: SdeLanguage;
   stockpiles: Array<Omit<PlanStockpile, "items"> & { items: PlanBuildItem[] }>;
   assets?: SimulationAsset[] | CategorizedSimulationAssets;
@@ -345,6 +348,7 @@ export interface SimulationInstall {
 
 /** Fully calculated manufacturing or reaction job row. */
 export interface SimulationIndustryJob {
+  installCost?: SimulationJobCostSummary;
   jobId: string;
   /** Dependency depth from a root demand, shared by matching product/location jobs. */
   depth: number;
@@ -379,6 +383,7 @@ export interface SimulationIndustryDemandContribution {
 }
 /** Fully calculated invention work required for an output blueprint. */
 export interface SimulationInventionJob {
+  installCost?: SimulationJobCostSummary;
   jobId: string;
   depth: number;
   noTimingReason?: string;
@@ -405,6 +410,7 @@ export interface SimulationInventionJob {
 
 /** Fully calculated copying work required for downstream blueprint runs. */
 export interface SimulationCopyJob {
+  installCost?: SimulationJobCostSummary;
   jobId: string;
   depth: number;
   noTimingReason?: string;
@@ -437,6 +443,7 @@ export interface SimulationScienceAssignment {
 
 /** Selected reprocessing source and all resulting material yields. */
 export interface SimulationReprocessingJob {
+  installCost?: SimulationJobCostSummary;
   jobId: string;
   depth: number;
   stockpileId: string;
@@ -532,6 +539,26 @@ export interface SimulationJobSkillRequirement {
 }
 
 /** Typed non-fatal simulation diagnostic. */
+export interface SimulationJobCostSummary {
+  basisValue: number | null;
+  systemCharge: number | null;
+  facilityCharge: number | null;
+  sccCharge: number | null;
+  alphaCharge: number | null;
+  total: number | null;
+  missing: string[];
+}
+
+/** Normalized financial report; it never changes the quantity ledger or buying decisions. */
+export interface SimulationValuation {
+  snapshot: ValuationSnapshot;
+  taxPolicyVersion: string;
+  totalInstallCost: number | null;
+  incompleteJobCount: number;
+  assumptions: string[];
+}
+
+/** Typed non-fatal simulation diagnostic. */
 export interface SimulationWarning {
   code:
     | "cycle-detected"
@@ -560,6 +587,7 @@ export interface SimulationLedgerView {
 
 /** Versioned native simulator result; all rows are ready for direct presentation. */
 export interface SimulationResultV2 {
+  valuation?: SimulationValuation;
   metadata: {
     simulationId?: string;
     simulatorVersion: typeof simulationCalculationVersion;
@@ -567,6 +595,8 @@ export interface SimulationResultV2 {
     generatedAt: string;
     sdeRevision: string;
     normalizedInputHash: string;
+    planningInputHash?: string;
+    valuationError?: string;
     /** Absent on older saved results, which always attempted scheduling. */
     schedulingEnabled?: boolean;
     warningCount: number;

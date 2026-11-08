@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { SimulationRequestV1, SimulationSlotActivity } from "./types";
+import { valuationSnapshotSchema, valuationSettingsSchema } from "./valuationSnapshot";
 
 const positiveSafeInteger = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const plannerLocationId = z
@@ -281,6 +282,8 @@ const simulationSchema = z
 /** Strict runtime schema for the version-one simulator request. */
 export const simulatorRequestSchema = z
   .object({
+    valuation: valuationSnapshotSchema.optional(),
+    valuationSettings: valuationSettingsSchema.optional(),
     language: z.enum(["de", "en", "es", "fr", "ja", "ko", "ru", "zh"]).optional(),
     stockpiles: z.array(stockpileSchema).min(1).max(100),
     assets: z

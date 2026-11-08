@@ -427,6 +427,7 @@ export async function calculateFacilities(
       taxRate: requestActivities.reactions.hybrid.taxRate,
     };
     activities.invention.taxRate = requestActivities.invention.taxRate;
+    activities.copying.taxRate = requestActivities.copying.taxRate;
     activities.meResearch.taxRate = requestActivities.meResearch.taxRate;
     activities.teResearch.taxRate = requestActivities.teResearch.taxRate;
     const facilityTypeName = types.get(facility.typeId ?? 0)?.name.en;

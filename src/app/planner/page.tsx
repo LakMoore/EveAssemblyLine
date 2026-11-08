@@ -86,6 +86,11 @@ import {
   saveSimulationState,
 } from "@/lib/planning/planResultStore";
 import { createSimulationEtag, simulationCalculationVersion } from "@/lib/planning/simulator/etag";
+import { parseSimulatorRequest } from "@/lib/planning/simulator/schema";
+import { simulationRequestFingerprint } from "@/lib/planning/simulator/requestFingerprint";
+import { refreshSimulationValuation } from "@/lib/client/simulationValuation";
+import PlannerValuationSettings from "@/components/PlannerValuationSettings";
+import { marketHubs, type MarketHubId } from "@/lib/reference/marketHubs";
 import {
   hasUsableSimulationCharacterSnapshots,
   simulationIndustrySkillIds,
@@ -588,6 +593,19 @@ function Planner() {
   >([]);
   const [includeStock, setIncludeStock] = useState(true);
   const [simulateSurplus, setSimulateSurplus] = useState(false);
+  const [valuationMarketId, setValuationMarketId] = useState<MarketHubId>("jita");
+  const [valuationCloneState, setValuationCloneState] = useState<"omega" | "alpha" | "unknown">(
+    "omega",
+  );
+  const valuationHub = marketHubs.find((hub) => hub.id === valuationMarketId) ?? marketHubs[0];
+  const valuationMarket = useMemo(
+    () => ({
+      regionId: valuationHub.regionId,
+      stationId: valuationHub.stationId,
+      systemId: valuationHub.systemId,
+    }),
+    [valuationHub],
+  );
   const [scheduleActivities, setScheduleActivities] = useState(true);
   const [allowInterStockpileHauling, setAllowInterStockpileHauling] = useState(false);
   const [onlyIncludeTakeAccessAssets, setOnlyIncludeTakeAccessAssets] = useState(false);
@@ -1025,6 +1043,56 @@ function Planner() {
               reactions: facility.activities.reactions.available,
             },
             buildTypeGroups: facility.buildTypeGroups,
+            valuationFacility: {
+              locationId,
+              systemId: facility.systemId,
+              locationType: facility.locationType,
+              typeId: facility.typeId > 0 ? facility.typeId : undefined,
+              rigTypeIds: facility.rigTypeIds.filter((id) => id > 0),
+              securityStatus: facility.securityStatus,
+              taxRates: Object.fromEntries(
+                (
+                  [
+                    ["manufacturing", facility.activities.manufacturing.standard.taxRate],
+                    ["reaction", facility.activities.reactions.taxRate],
+                    ["copying", facility.activities.copying.taxRate],
+                    ["invention", facility.activities.invention.taxRate],
+                    [
+                      "reprocessing",
+                      facility.locationType === "station"
+                        ? undefined
+                        : facility.activities.reprocessing.taxRate,
+                    ],
+                  ] as const
+                ).flatMap(([activity, rate]) =>
+                  typeof rate === "number" ? [[activity, rate / 100] as const] : [],
+                ),
+              ),
+              manufacturingCapitalTaxRate:
+                facility.activities.manufacturing.capital.taxRate === undefined
+                  ? undefined
+                  : facility.activities.manufacturing.capital.taxRate / 100,
+              manufacturingSupercapitalTaxRate:
+                facility.activities.manufacturing.supercapital.taxRate === undefined
+                  ? undefined
+                  : facility.activities.manufacturing.supercapital.taxRate / 100,
+              reactionTaxRates: {
+                biochemical:
+                  facility.activities.reactions.biochemical.taxRate === undefined
+                    ? undefined
+                    : facility.activities.reactions.biochemical.taxRate / 100,
+                composite:
+                  facility.activities.reactions.composite.taxRate === undefined
+                    ? undefined
+                    : facility.activities.reactions.composite.taxRate / 100,
+                hybrid:
+                  facility.activities.reactions.hybrid.taxRate === undefined
+                    ? undefined
+                    : facility.activities.reactions.hybrid.taxRate / 100,
+              },
+              costMultipliers: {},
+              settingsLastModified: facility.settingsLastModified,
+            },
           },
         ];
       });
@@ -1154,6 +1222,8 @@ function Planner() {
         return false;
       }
       const requestBody = createPlannerSimulationRequest({
+        valuationMarket,
+        valuationCloneState,
         stockpiles: effectiveStockpiles,
         stock: getPlannerStock(
           clientAssets,
@@ -1179,6 +1249,8 @@ function Planner() {
         onlyIncludeTakeAccessAssets,
       });
       if (!requestBody) return false;
+      const requestFingerprintRevision = fingerprintRevisionRef.current;
+      const submittedPlanningFingerprint = await simulationRequestFingerprint(requestBody);
       const response = await fetch(
         "/api/plan/simulate",
         {
@@ -1218,11 +1290,22 @@ function Planner() {
         );
         return false;
       }
-      const nextSimulationResult = (data as SimulationResultV2 | null) ?? simulationResult;
+      let nextSimulationResult = (data as SimulationResultV2 | null) ?? simulationResult;
       if (!nextSimulationResult) {
         setPlanStatus("Error: The simulator returned no result");
         return false;
       }
+      if (
+        submittedPlanningFingerprint
+        && fingerprintRevisionRef.current === requestFingerprintRevision
+      ) {
+        setSimulationFingerprint("planner", submittedPlanningFingerprint);
+      }
+      setPlanStatus("Refreshing installation costs and market prices...");
+      nextSimulationResult = await refreshSimulationValuation(
+        parseSimulatorRequest(requestBody),
+        nextSimulationResult,
+      );
       const simulationStateSaved = await saveSimulationState(
         nextSimulationResult,
         simulationExclusions,
@@ -1496,6 +1579,8 @@ function Planner() {
   const stockLocationOptions: StockLocationOption[] = sharedLocationOptions;
   const fingerprintBaseInput = useMemo<PlannerSimulationRequestBase>(
     () => ({
+      valuationMarket,
+      valuationCloneState,
       stockpiles,
       stock: eligibleStock,
       requestReady: !isAuthenticated || clientAssets !== null,
@@ -1511,6 +1596,8 @@ function Planner() {
       schedulingEnabled,
     }),
     [
+      valuationMarket,
+      valuationCloneState,
       characterStatuses,
       clientAssets,
       isAuthenticated,
@@ -1837,6 +1924,13 @@ function Planner() {
               ))
             )}
           </div>
+          <PlannerValuationSettings
+            marketId={valuationMarketId}
+            cloneState={valuationCloneState}
+            disabled={isPlanLoading}
+            onMarketChange={setValuationMarketId}
+            onCloneChange={setValuationCloneState}
+          />
           <div className="flex flex-wrap items-center gap-4 border-t pt-4 sm:justify-between">
             <PlannerOptionSwitch
               ariaLabel="Include assets"

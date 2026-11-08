@@ -114,7 +114,7 @@ the core allocator's conserved quantities, physical routes and material-readines
 | Seed slot map                                                                                 | Empty `scheduleSlots`                                                                       |
 | Timeline, slot coverage, suggested installs and client scheduler controls                     | Hidden unless current authenticated ESI snapshots and a scheduled result are both available |
 
-All result tabs remain available: Warnings, Plan, Haul, Buy, Reprocess, Copy, Invent, React,
+All result tabs remain available: Warnings, Plan, Haul, Buy, Costs, Reprocess, Copy, Invent, React,
 Manufacture, Skills, and optional Surplus. Skills always lists the SDE requirements; trained-skill
 comparison requires character snapshots. Authentication only enriches the simulation with submitted
 inventory, blueprints, market orders, active-job outputs and character profiles. Without those inputs,
@@ -122,6 +122,19 @@ the plan assumes no owned stock or active jobs, not fabricated inventory. Invent
 the explicit `fallbackInventionSkillLevel` policy (default 3) when character profiles are absent and
 reports the assumption as a warning. Connected character profiles can still improve invention
 probability when scheduling is disabled. No simulation mode calls ESI.
+
+Financial estimates are refreshed separately through `/api/reference/valuation`; `/api/plan/simulate`
+remains deterministic and performs no ESI calls. The request carries a replayable snapshot of adjusted
+prices, activity system indices, selected facility tax/cost settings, clone assumption, and compact
+market extrema. Manufacturing/reaction EIV uses unmodified SDE activity inputs; copying/invention use
+the corresponding manufacturing EIV and 2% activity factor. One aggregate install-fee estimate is
+reported per job; the Costs view also shows the run/work count and compact job ID so allocations for
+the same type and location remain distinguishable. Missing inputs and source freshness remain
+explicit. Completed job totals are rounded to the nearest whole ISK, and displayed ISK values have no
+decimal places. Min sell/max buy values
+are indicative for the selected public market scope, not executable quantity quotes. Reprocessing fees
+are provisional estimates from recovered output adjusted prices and facility tax; validate their exact
+valuation and rounding against an in-game quote before treating them as exact.
 
 ## Future Direction
 

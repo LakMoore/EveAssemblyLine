@@ -41,6 +41,7 @@ import SimulationJobInputsResponsive, {
   SimulationInventionInputsResponsive,
 } from "@/components/SimulationJobInputsResponsive";
 import SimulationTimeline from "@/components/SimulationTimeline";
+import SimulationValuationReport from "@/components/SimulationValuationReport";
 import SimulationResultGroup from "@/components/SimulationResultGroup";
 import SimulationResultsTab from "@/components/SimulatorResultsTab";
 import SwitchedResultRow from "@/components/SwitchedResultRow";
@@ -136,6 +137,7 @@ import type {
 } from "@/lib/planning/simulator/types";
 
 type SimulationTab =
+  | "costs"
   | "warnings"
   | "plan"
   | "reprocess"
@@ -149,6 +151,7 @@ type SimulationTab =
   | "surplus";
 
 const tabs: Array<{ value: SimulationTab; label: string; icon: LucideIcon }> = [
+  { value: "costs", label: "Costs", icon: BadgeDollarSign },
   { value: "warnings", label: "Warnings", icon: AlertTriangle },
   { value: "plan", label: "Plan", icon: ClipboardList },
   { value: "haul", label: "Haul", icon: Truck },
@@ -4967,7 +4970,7 @@ function SimulationFingerprintStatus({
   const isOutOfDate =
     result !== null
     && typeof fingerprint === "string"
-    && fingerprint !== result.metadata.normalizedInputHash;
+    && fingerprint !== (result.metadata.planningInputHash ?? result.metadata.normalizedInputHash);
 
   return (
     <>
@@ -5016,7 +5019,7 @@ function SimulationStatusMessage({
   const isOutOfDate =
     !readOnly
     && typeof fingerprint === "string"
-    && fingerprint !== result.metadata.normalizedInputHash;
+    && fingerprint !== (result.metadata.planningInputHash ?? result.metadata.normalizedInputHash);
   if (isOutOfDate && !statusIsError && !isLoading) return null;
 
   return (
@@ -5729,6 +5732,15 @@ function SimulationTabContent({
   instanceId: string;
   showScheduling: boolean;
 }) {
+  if (activeTab === "costs") {
+    return (
+      <SimulationValuationReport
+        key={result.metadata.normalizedInputHash}
+        result={result}
+        locationNamesById={locationNamesById}
+      />
+    );
+  }
   if (activeTab === "warnings") {
     return (
       <SimulationWarningsTab

@@ -20,6 +20,7 @@ import {
 import { allocateScheduledIndustryInputs } from "./scheduledAllocation";
 import { normalizeSimulatorInventory, type SimulatorInventory } from "./sourceLots";
 import { serializeStableSimulationRequest } from "./stableRequest";
+import { valueSimulation } from "./valuation";
 import type { RequestProfiler } from "@/lib/server/profiling";
 import type {
   SimulationHaulTask,
@@ -773,7 +774,7 @@ export async function simulateIndustry(
   const resultInputHash =
     normalizedInputHash
     ?? measureSyncProfiled(profiler, "hash-input", () => simulationInputHash(request));
-  return {
+  const result: SimulationResultWithDiagnostics = {
     metadata: {
       simulatorVersion: simulationCalculationVersion,
       policyVersion: 1,
@@ -789,4 +790,16 @@ export async function simulateIndustry(
     lists,
     ledgers,
   };
+  measureSyncProfiled(
+    profiler,
+    "value-simulation",
+    () => {
+      valueSimulation(result, request, context);
+      if (request.valuation) {
+        const { valuation: _valuation, ...planningInput } = request;
+        result.metadata.planningInputHash = simulationInputHash(planningInput);
+      }
+    },
+  );
+  return result;
 }
