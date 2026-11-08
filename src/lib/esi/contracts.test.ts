@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import {
+  blueprintContractLookupRequestSchema,
   classifyBlueprintContract,
-  inspectBlueprintContractRequestSchema,
-  publicContractPageRequestSchema,
+  findPublicBlueprintContracts,
   type PublicContractItem,
   type PublicContractListing,
 } from "./contracts";
+import { clearEsiRequestLogTimer } from "./logger";
+
+after(() => {
+  clearEsiRequestLogTimer();
+});
 
 const listing: PublicContractListing = {
   contract_id: 123,
@@ -78,32 +83,136 @@ void test("rejects expired, unsupported, and incomplete blueprint listings", () 
   );
 });
 
-void test("validates bounded listing and inspection requests", () => {
-  assert.equal(
-    publicContractPageRequestSchema.safeParse({ regionId: 10000002, page: 2 }).success,
-    true,
-  );
+void test("validates bounded region and blueprint-type lookup requests", () => {
   assert.deepEqual(
-    publicContractPageRequestSchema.parse({ regionId: "10000002", page: "2" }),
-    { regionId: 10000002, page: 2 },
-  );
-  assert.equal(publicContractPageRequestSchema.safeParse({ regionId: 0, page: 2 }).success, false);
-  assert.equal(
-    inspectBlueprintContractRequestSchema.safeParse({
-      regionId: 10000002,
-      page: 1,
-      contractId: 123,
-      blueprintTypeId: 1001,
-    }).success,
-    true,
+    blueprintContractLookupRequestSchema.parse({
+      regionId: "10000002",
+      blueprintTypeIds: [1001],
+    }),
+    { regionId: 10000002, blueprintTypeIds: [1001] },
   );
   assert.equal(
-    inspectBlueprintContractRequestSchema.safeParse({
+    blueprintContractLookupRequestSchema.safeParse({
       regionId: 10000002,
-      page: 1,
-      contractId: 0,
-      blueprintTypeId: 1001,
+      blueprintTypeIds: [1001, 1001],
     }).success,
     false,
   );
+  assert.equal(
+    blueprintContractLookupRequestSchema.safeParse({
+      regionId: 10000002,
+      blueprintTypeIds: [],
+    }).success,
+    false,
+  );
+});
+
+void test("returns normalized candidates and reuses a completed server-side scan", async (context) => {
+  const regionId = 20_000_000 + Math.floor(Math.random() * 1_000_000);
+  const contractId = regionId + 1;
+  const blueprintTypeId = 30_000_000 + Math.floor(Math.random() * 1_000_000);
+  const now = new Date();
+  const fetchedAt = now.toUTCString();
+  const expiresAt = new Date(now.getTime() + 5 * 60 * 1000).toUTCString();
+  const requestedUrls: string[] = [];
+
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requestedUrls.push(url);
+      const headers = {
+        date: fetchedAt,
+        expires: expiresAt,
+        "cache-control": "max-age=300",
+      };
+      if (url.includes(`/contracts/public/${regionId}/`)) {
+        return Promise.resolve(
+          Response.json(
+            [
+              {
+                ...listing,
+                contract_id: contractId,
+                date_expired: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+              },
+            ],
+            { headers: { ...headers, "x-pages": "1" } },
+          ),
+        );
+      }
+      if (url.includes(`/contracts/public/items/${contractId}/`)) {
+        return Promise.resolve(
+          Response.json([{ ...blueprint, type_id: blueprintTypeId }], { headers }),
+        );
+      }
+      throw new Error(`Unexpected ESI request: ${url}`);
+    },
+  );
+
+  const request = { regionId, blueprintTypeIds: [blueprintTypeId] };
+  const first = await findPublicBlueprintContracts(request, now);
+  assert.equal(first.coverage.status, "complete");
+  assert.equal(first.candidates[0].contracts.length, 1);
+  assert.equal(first.candidates[0].contracts[0].totalPrice, 250);
+  assert.equal(first.candidates[0].contracts[0].copyCount, 2);
+  assert.equal("listing" in first, false);
+  assert.equal("contracts" in first, false);
+  assert.equal(requestedUrls.length, 2);
+
+  const second = await findPublicBlueprintContracts(request, now);
+  assert.deepEqual(second, first);
+  assert.equal(requestedUrls.length, 2);
+});
+
+void test("limits each lookup to ten contract-detail requests", async (context) => {
+  const regionId = 21_000_000 + Math.floor(Math.random() * 1_000_000);
+  const blueprintTypeId = 31_000_000 + Math.floor(Math.random() * 1_000_000);
+  const now = new Date();
+  const headers = {
+    date: now.toUTCString(),
+    expires: new Date(now.getTime() + 5 * 60 * 1000).toUTCString(),
+    "cache-control": "max-age=300",
+  };
+  const contractIds = Array.from({ length: 11 }, (_, index) => regionId + index + 1);
+  const requestedUrls: string[] = [];
+
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requestedUrls.push(url);
+      if (url.includes(`/contracts/public/${regionId}/`)) {
+        return Promise.resolve(
+          Response.json(
+            contractIds.map((contractId) => ({
+              ...listing,
+              contract_id: contractId,
+              date_expired: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+            })),
+            { headers: { ...headers, "x-pages": "1" } },
+          ),
+        );
+      }
+      const contractId = contractIds.find((candidateId) => url.includes(`/items/${candidateId}/`));
+      if (contractId !== undefined) {
+        return Promise.resolve(
+          Response.json(
+            [{ ...blueprint, record_id: contractId, type_id: blueprintTypeId }],
+            { headers },
+          ),
+        );
+      }
+      throw new Error(`Unexpected ESI request: ${url}`);
+    },
+  );
+
+  const result = await findPublicBlueprintContracts(
+    { regionId, blueprintTypeIds: [blueprintTypeId] },
+    now,
+  );
+  assert.equal(result.coverage.status, "in_progress");
+  assert.equal(result.candidates[0].contracts.length, 10);
+  assert.equal(requestedUrls.length, 11);
 });
