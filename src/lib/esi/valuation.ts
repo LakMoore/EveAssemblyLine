@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { requestCachedEsi } from "./client";
+import { getSevenDayMarketMetrics } from "./marketHistory";
 import { getSystemJumpDistance } from "./routes";
 import { globalPlexMarket } from "@/lib/reference/marketHubs";
 import { getBlueprints, getDogmaEffects, getTypeDogma } from "@/lib/sde/loader";
 import type {
   valuationRefreshSchema,
+  MarketLiquidity,
   ValuationFacility,
   ValuationMarket,
   ValuationQuote,
@@ -47,7 +49,17 @@ interface CostData {
 interface QuoteBook {
   market: ValuationMarket;
   quotes: Map<number, ValuationQuote>;
+  sellDepths: Map<
+    number,
+    { levels: MarketLiquidity["sell"]["levels"]; source: ValuationSnapshot["priceSource"] }
+  >;
   completeSource?: ValuationSnapshot["priceSource"];
+}
+
+/** Bounded max-heap and aggregated price levels for one type's cheapest asks. */
+interface SellDepthAccumulator {
+  levels: Map<number, number>;
+  maxHeap: number[];
 }
 
 let costData: CostData | undefined;
@@ -56,6 +68,7 @@ const books = new Map<string, QuoteBook>();
 const pendingBooks = new Map<string, Promise<void>>();
 const maxMarketScopes = 3;
 const maxQuotesPerScope = 20000;
+const maxSellPriceLevels = 1000;
 
 /** Extracts source metadata conservatively when upstream cache headers are absent. */
 function sourceMetadata(headers: Headers, cached: boolean): ValuationSnapshot["priceSource"] {
@@ -122,7 +135,11 @@ function quoteBook(market: ValuationMarket): QuoteBook {
   const key = JSON.stringify(market);
   const existing = books.get(key);
   books.delete(key);
-  const book = existing ?? { market, quotes: new Map<number, ValuationQuote>() };
+  const book = existing ?? {
+    market,
+    quotes: new Map<number, ValuationQuote>(),
+    sellDepths: new Map(),
+  };
   books.set(key, book);
   while (books.size > maxMarketScopes) {
     const oldest = books.keys().next().value;
@@ -138,6 +155,7 @@ export async function reduceValuationOrders(
   market: ValuationMarket,
   quotes: Map<number, ValuationQuote>,
   source: ValuationSnapshot["priceSource"],
+  sellDepths?: Map<number, SellDepthAccumulator>,
 ): Promise<void> {
   for (const order of orders) {
     if (order.volume_remain <= 0 || order.price <= 0) continue;
@@ -158,6 +176,7 @@ export async function reduceValuationOrders(
     if (!order.is_buy_order) {
       if (market.stationId !== undefined && order.location_id !== market.stationId) continue;
       quote.minSell = quote.minSell === null ? order.price : Math.min(quote.minSell, order.price);
+      if (sellDepths) addSellDepth(sellDepths, order.type_id, order.price, order.volume_remain);
       continue;
     }
     if (quote.maxBuy !== null && order.price <= quote.maxBuy) continue;
@@ -178,9 +197,68 @@ export async function reduceValuationOrders(
   }
 }
 
+/** Keeps the cheapest bounded set of ask tiers independent of ESI page ordering. */
+function addSellDepth(
+  sellDepths: Map<number, SellDepthAccumulator>,
+  typeId: number,
+  price: number,
+  quantity: number,
+): void {
+  let accumulator = sellDepths.get(typeId);
+  if (!accumulator) {
+    accumulator = { levels: new Map(), maxHeap: [] };
+    sellDepths.set(typeId, accumulator);
+  }
+  const existingQuantity = accumulator.levels.get(price);
+  if (existingQuantity !== undefined) {
+    accumulator.levels.set(price, Math.min(Number.MAX_SAFE_INTEGER, existingQuantity + quantity));
+    return;
+  }
+  if (accumulator.levels.size < maxSellPriceLevels) {
+    accumulator.levels.set(price, quantity);
+    insertMaxHeap(accumulator.maxHeap, price);
+    return;
+  }
+  if (price >= accumulator.maxHeap[0]) return;
+  accumulator.levels.delete(accumulator.maxHeap[0]);
+  accumulator.levels.set(price, quantity);
+  replaceMaxHeapRoot(accumulator.maxHeap, price);
+}
+
+/** Inserts a price into the max-heap used to evict the most expensive retained ask. */
+function insertMaxHeap(heap: number[], price: number): void {
+  let index = heap.length;
+  heap.push(price);
+  while (index > 0) {
+    const parent = Math.floor((index - 1) / 2);
+    if (heap[parent] >= price) break;
+    heap[index] = heap[parent];
+    index = parent;
+  }
+  heap[index] = price;
+}
+
+/** Restores max-heap order after replacing its root with a cheaper retained ask. */
+function replaceMaxHeapRoot(heap: number[], price: number): void {
+  let index = 0;
+  while (index * 2 + 1 < heap.length) {
+    const left = index * 2 + 1;
+    const right = left + 1;
+    const largerChild = right < heap.length && heap[right] > heap[left] ? right : left;
+    if (heap[largerChild] <= price) break;
+    heap[index] = heap[largerChild];
+    index = largerChild;
+  }
+  heap[index] = price;
+}
+
 /** Loads pages with bounded transient memory, publishing only a completely reduced book. */
-async function loadOrderSummary(book: QuoteBook, typeId?: number): Promise<void> {
-  const key = `${JSON.stringify(book.market)}:${typeId ?? "all"}`;
+async function loadOrderSummary(
+  book: QuoteBook,
+  typeId: number | undefined,
+  includeSellDepth: boolean,
+): Promise<void> {
+  const key = `${JSON.stringify(book.market)}:${typeId ?? "all"}:${includeSellDepth ? "depth" : "quote"}`;
   const existing = pendingBooks.get(key);
   if (existing) return existing;
   const promise = (async () => {
@@ -201,7 +279,8 @@ async function loadOrderSummary(book: QuoteBook, typeId?: number): Promise<void>
     }
     const source = sourceMetadata(first.headers, first.fromCache);
     const quotes = new Map<number, ValuationQuote>();
-    await reduceValuationOrders(first.data, book.market, quotes, source);
+    const sellDepths = includeSellDepth ? new Map<number, SellDepthAccumulator>() : undefined;
+    await reduceValuationOrders(first.data, book.market, quotes, source, sellDepths);
     for (let firstPage = 2; firstPage <= pages; firstPage += 4) {
       const responses = await Promise.all(
         Array.from(
@@ -221,7 +300,7 @@ async function loadOrderSummary(book: QuoteBook, typeId?: number): Promise<void>
         const pageSource = sourceMetadata(response.headers, response.fromCache);
         if (pageSource.fetchedAt < source.fetchedAt) source.fetchedAt = pageSource.fetchedAt;
         if (pageSource.expiresAt < source.expiresAt) source.expiresAt = pageSource.expiresAt;
-        await reduceValuationOrders(response.data, book.market, quotes, source);
+        await reduceValuationOrders(response.data, book.market, quotes, source, sellDepths);
       }
     }
     if (typeId !== undefined && !quotes.has(typeId)) {
@@ -245,6 +324,18 @@ async function loadOrderSummary(book: QuoteBook, typeId?: number): Promise<void>
         if (oldest === undefined) break;
         book.quotes.delete(oldest);
       }
+      if (includeSellDepth) {
+        const levels = sellDepths?.get(typeId)?.levels ?? new Map<number, number>();
+        book.sellDepths.set(
+          typeId,
+          {
+            levels: [...levels]
+              .map(([price, quantity]) => ({ price, quantity }))
+              .sort((left, right) => left.price - right.price),
+            source,
+          },
+        );
+      }
     }
   })().finally(() => {
     pendingBooks.delete(key);
@@ -254,27 +345,46 @@ async function loadOrderSummary(book: QuoteBook, typeId?: number): Promise<void>
 }
 
 /** Refreshes a bounded scope with per-type requests and retains only compact quote summaries. */
-async function marketQuotes(market: ValuationMarket, typeIds: number[]): Promise<ValuationQuote[]> {
+async function marketQuotes(
+  market: ValuationMarket,
+  typeIds: number[],
+  liquidityQuantities = new Map<number, number>(),
+): Promise<ValuationQuote[]> {
   const book = quoteBook(market);
   const missing = typeIds.filter(
-    (typeId) => !fresh(book.quotes.get(typeId)) && !fresh(book.completeSource),
+    (typeId) =>
+      (!fresh(book.quotes.get(typeId)) && !fresh(book.completeSource))
+      || (liquidityQuantities.has(typeId) && !fresh(book.sellDepths.get(typeId)?.source)),
   );
-  let failed = false;
+  const failedTypes = new Map<number, "error" | "rate_limited">();
+  const refreshedTypes = new Set<number>();
   for (let offset = 0; offset < missing.length; offset += 4) {
     await Promise.all(
       missing
         .slice(offset, offset + 4)
-        .map((typeId) =>
-          loadOrderSummary(book, typeId).catch(() => {
-            failed = true;
-          }),
-        ),
+        .map(async (typeId) => {
+          try {
+            await loadOrderSummary(book, typeId, liquidityQuantities.has(typeId));
+            refreshedTypes.add(typeId);
+          }
+          catch (error: unknown) {
+            failedTypes.set(typeId, marketFailureStatus(error));
+          }
+        }),
     );
   }
   const now = new Date().toISOString();
   return typeIds.map((typeId) => {
     const quote = book.quotes.get(typeId);
-    if (quote) return { ...quote, status: fresh(quote) ? "cached" : "stale" };
+    const failedStatus = failedTypes.get(typeId);
+    if (quote) {
+      return {
+        ...quote,
+        status:
+          failedStatus
+          ?? (refreshedTypes.has(typeId) ? quote.status : fresh(quote) ? "cached" : "stale"),
+      };
+    }
     return {
       typeId,
       regionId: market.regionId,
@@ -284,11 +394,100 @@ async function marketQuotes(market: ValuationMarket, typeIds: number[]): Promise
         book.completeSource ?? {
           fetchedAt: now,
           expiresAt: now,
-          status: failed ? "error" : "cached",
+          status: failedStatus ?? "cached",
         }
       ),
+      ...(failedStatus === undefined ? {} : { status: failedStatus }),
     };
   });
+}
+
+/** Preserves rate-limit failures as distinct from an empty market response. */
+function marketFailureStatus(error: unknown): "error" | "rate_limited" {
+  if (typeof error !== "object" || error === null) return "error";
+  const status: unknown = Reflect.get(error, "status");
+  return status === 420 || status === 429 ? "rate_limited" : "error";
+}
+
+/** Reduces independently refreshed orders and regional history into replayable liquidity DTOs. */
+async function loadMarketLiquidity(
+  selectedMarket: ValuationMarket,
+  requirements: z.infer<typeof valuationRefreshSchema>["liquidityQuantities"],
+  quotes: ValuationQuote[],
+): Promise<MarketLiquidity[]> {
+  const quoteByType = new Map(quotes.map((quote) => [quote.typeId, quote]));
+  const results: MarketLiquidity[] = [];
+  for (let offset = 0; offset < requirements.length; offset += 4) {
+    const batch = await Promise.all(
+      requirements
+        .slice(offset, offset + 4)
+        .map(async ({ typeId }) => {
+          const quote = quoteByType.get(typeId);
+          const market =
+            quote && quote.regionId !== selectedMarket.regionId
+              ? { regionId: quote.regionId }
+              : selectedMarket;
+          const book = quoteBook(market);
+          const orderSource = quote ? quoteSource(quote) : failedSource("error");
+          let history: Awaited<ReturnType<typeof getSevenDayMarketMetrics>> | undefined;
+          let historySource = failedSource("error");
+          try {
+            history = await getSevenDayMarketMetrics(quote?.regionId ?? market.regionId, typeId);
+            historySource = {
+              fetchedAt: history.fetchedAt,
+              expiresAt: history.expiresAt,
+              status: history.status,
+            };
+          }
+          catch (error: unknown) {
+            historySource = failedSource(marketFailureStatus(error));
+          }
+          const cachedDepth = book.sellDepths.get(typeId);
+          return {
+            version: 1 as const,
+            typeId,
+            regionId: quote?.regionId ?? market.regionId,
+            sell: {
+              scope: market.stationId === undefined ? ("regional" as const) : ("station" as const),
+              levels: cachedDepth?.levels ?? [],
+              source: orderSource,
+            },
+            buy: {
+              price: quote?.maxBuy ?? null,
+              scope:
+                market.stationId === undefined
+                  ? ("regional" as const)
+                  : ("hub_applicable" as const),
+              source: orderSource,
+            },
+            history: {
+              averageDailyVolume: history?.dailyVolume ?? null,
+              daysWithData: history?.daysWithData ?? 0,
+              windowDays: 7 as const,
+              scope: "regional_proxy" as const,
+              source: historySource,
+            },
+          };
+        }),
+    );
+    results.push(...batch);
+  }
+  return results;
+}
+
+/** Copies order freshness without allowing an old quote to look current after a failed refresh. */
+function quoteSource(quote: ValuationQuote): ValuationSnapshot["priceSource"] {
+  return {
+    fetchedAt: quote.fetchedAt,
+    expiresAt: quote.expiresAt,
+    status: quote.status,
+  };
+}
+
+/** Creates an immediately unusable source marker for an independent refresh failure. */
+function failedSource(status: "error" | "rate_limited"): ValuationSnapshot["priceSource"] {
+  const now = new Date().toISOString();
+  return { fetchedAt: now, expiresAt: now, status };
 }
 
 /** Derives cost-only bonuses from actual SDE targets, not the legacy time/cost field mapping. */
@@ -365,15 +564,30 @@ export async function refreshValuation(
       blueprint.activity
     ]?.materials ?? []) priceTypes.add(material.typeID);
   }
-  const ordinaryTypes = requestedTypes.filter((id) => id !== globalPlexMarket.typeId);
-  const quotes = await marketQuotes(input.market, ordinaryTypes);
-  if (requestedTypes.includes(globalPlexMarket.typeId)) {
+  const liquidityTypes = input.liquidityQuantities.map((entry) => entry.typeId);
+  const quoteTypes = [...new Set([...requestedTypes, ...liquidityTypes])];
+  const ordinaryTypes = quoteTypes.filter((id) => id !== globalPlexMarket.typeId);
+  const ordinaryLiquidity = new Map(
+    input.liquidityQuantities
+      .filter((entry) => entry.typeId !== globalPlexMarket.typeId)
+      .map((entry) => [entry.typeId, entry.quantity]),
+  );
+  const quotes = await marketQuotes(input.market, ordinaryTypes, ordinaryLiquidity);
+  const plexQuantity = input.liquidityQuantities.find(
+    (entry) => entry.typeId === globalPlexMarket.typeId,
+  );
+  if (quoteTypes.includes(globalPlexMarket.typeId)) {
     quotes.push(
-      ...(await marketQuotes({ regionId: globalPlexMarket.regionId }, [globalPlexMarket.typeId])),
+      ...(await marketQuotes(
+        { regionId: globalPlexMarket.regionId },
+        [globalPlexMarket.typeId],
+        new Map(plexQuantity ? [[plexQuantity.typeId, plexQuantity.quantity]] : []),
+      )),
     );
   }
+  const liquidity = await loadMarketLiquidity(input.market, input.liquidityQuantities, quotes);
   return {
-    version: 1,
+    version: 2,
     capturedAt: new Date().toISOString(),
     market: input.market,
     cloneState: input.cloneState,
@@ -389,5 +603,6 @@ export async function refreshValuation(
     indexSource: data.indexSource,
     facilities,
     quotes,
+    liquidity,
   };
 }

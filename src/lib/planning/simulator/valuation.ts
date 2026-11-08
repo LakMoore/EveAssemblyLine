@@ -63,7 +63,16 @@ export function summarizeInstallCosts(
 /** Collects exact result types and blueprint cost dependencies, not unrelated inventory. */
 export function collectValuationRequirements(result: SimulationResultV2) {
   const types = new Set<number>();
+  const liquidityQuantities = new Map<number, number>();
   const blueprints = new Map<string, { typeId: number; activity: "manufacturing" | "reaction" }>();
+  const addLiquidityQuantity = (typeId: number, quantity: number) => {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) return;
+    const total = (liquidityQuantities.get(typeId) ?? 0) + quantity;
+    if (!Number.isSafeInteger(total)) {
+      throw new RangeError(`Market quantity exceeds the safe integer range for type ${typeId}.`);
+    }
+    liquidityQuantities.set(typeId, total);
+  };
   for (const bucket of [...result.lists.planItems, ...(result.lists.surplusItems ?? [])]) {
     for (const row of bucket.items) types.add(row.typeId);
   }
@@ -74,8 +83,14 @@ export function collectValuationRequirements(result: SimulationResultV2) {
   ]) {
     types.add(row.typeId);
   }
+  for (const purchase of result.lists.materialsToBuy) {
+    addLiquidityQuantity(purchase.typeId, purchase.quantity);
+  }
   for (const job of [...result.lists.manufacturingJobs, ...result.lists.reactionJobs]) {
     types.add(job.productTypeId);
+    for (const contribution of job.demandContributions) {
+      addLiquidityQuantity(job.productTypeId, contribution.quantity);
+    }
     types.add(job.blueprint.blueprintTypeId);
     blueprints.set(
       `${job.activity}:${job.blueprint.blueprintTypeId}`,
@@ -99,6 +114,9 @@ export function collectValuationRequirements(result: SimulationResultV2) {
   }
   return {
     typeIds: [...types].sort((left, right) => left - right),
+    liquidityQuantities: [...liquidityQuantities]
+      .map(([typeId, quantity]) => ({ typeId, quantity }))
+      .sort((left, right) => left.typeId - right.typeId),
     blueprints: [...blueprints.values()],
   };
 }

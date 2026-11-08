@@ -23,7 +23,7 @@ import { reprocessingProfileSchema } from "@/lib/planning/reprocessingProfile";
 import { isSdeLanguage, type SdeLanguage } from "@/lib/reference/languages";
 import {
   calculateRegionalAppraisalPrices,
-  getRegionalMarketOrders,
+  getRegionalMarketOrderBook,
   getSevenDayAverageVolume,
 } from "@/lib/esi/marketHistory";
 import { globalPlexMarket, marketHubs } from "@/lib/reference/marketHubs";
@@ -301,7 +301,12 @@ export async function POST(request: Request) {
         .all(
           [...marketTypeIds].map(
             async (typeId) =>
-              [typeId, await getRegionalMarketOrders(marketId, typeId).catch(() => null)] as const,
+              [
+                typeId,
+                await getRegionalMarketOrderBook(marketId, typeId)
+                  .then((orderBook) => orderBook.orders)
+                  .catch(() => null),
+              ] as const,
           ),
         )
         .then((entries) => new Map(entries)),

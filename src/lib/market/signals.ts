@@ -3,7 +3,7 @@ import {
   getRegionalOrderPrices,
   getSevenDayMarketMetrics,
   type RegionalOrderPrices,
-  type SevenDayMarketMetrics,
+  type SevenDayMarketHistory,
 } from "@/lib/esi/marketHistory";
 
 const historyConcurrency = 8;
@@ -100,13 +100,14 @@ async function loadRegionalMetrics(stock: StationStock[]) {
     pairs,
     historyConcurrency,
     async (item) => {
-      const metrics = await getSevenDayMarketMetrics(item.regionId, item.typeId).catch(
-        (): SevenDayMarketMetrics => ({
-          averagePrice: null,
-          dailyVolume: 0,
-          priceStandardDeviation: null,
-        }),
-      );
+      const metrics: Pick<
+        SevenDayMarketHistory,
+        "averagePrice" | "dailyVolume" | "priceStandardDeviation"
+      > = await getSevenDayMarketMetrics(item.regionId, item.typeId).catch(() => ({
+        averagePrice: null,
+        dailyVolume: 0,
+        priceStandardDeviation: null,
+      }));
       return [marketKey(item.regionId, item.typeId), metrics] as const;
     },
   );
@@ -134,7 +135,10 @@ async function loadRegionalOrderPrices(stock: StationStock[]) {
 /** Applies the sell threshold and calculates tax-adjusted proceeds for available market data. */
 export function buildMarketSignals(
   stock: StationStock[],
-  regionalMetrics: ReadonlyMap<string, SevenDayMarketMetrics>,
+  regionalMetrics: ReadonlyMap<
+    string,
+    Pick<SevenDayMarketHistory, "averagePrice" | "dailyVolume" | "priceStandardDeviation">
+  >,
   regionalOrderPrices: ReadonlyMap<string, RegionalOrderPrices>,
   salesTaxPercent: number,
   thresholdIsk: number,

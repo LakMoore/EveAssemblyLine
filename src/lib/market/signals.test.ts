@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AssetRecord } from "@/lib/auth/model";
-import { calculateSevenDayMarketMetrics } from "@/lib/esi/marketHistory";
+import { calculateSevenDayMarketHistory } from "@/lib/esi/marketHistory";
 import { buildMarketSignals, groupMarketStationStock, type MarketStation } from "./signals";
 
 const jita: MarketStation = {
@@ -28,7 +28,7 @@ function asset(typeId: number, quantity: number, stationId = jita.stationId): As
 }
 
 void test("calculates a volume-weighted price and seven-calendar-day volume", () => {
-  const metrics = calculateSevenDayMarketMetrics(
+  const metrics = calculateSevenDayMarketHistory(
     [
       { date: "2026-08-28", average: 10, volume: 70 },
       { date: "2026-08-29", average: 20, volume: 140 },

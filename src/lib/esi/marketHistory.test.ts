@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import {
   calculateHubOrderPrices,
+  calculateSevenDayMarketHistory,
   calculateRegionalAppraisalPrices,
   calculateStationOrderPrices,
   type RegionalMarketOrder,
 } from "./marketHistory";
 import {
-  getMarketSellOrders,
   getRegionalAppraisalPrices,
+  getRegionalMarketOrderBook,
   getRegionalOrderPrices,
   getSevenDayMarketMetrics,
   getStationTaxPrices,
@@ -19,6 +20,59 @@ import { globalPlexMarket, marketHubs } from "@/lib/reference/marketHubs";
 
 after(() => {
   clearEsiRequestLogTimer();
+});
+
+void test("reports observed history days separately from its seven-day denominator", () => {
+  const history = calculateSevenDayMarketHistory(
+    [
+      { date: "2026-08-28", average: 10, volume: 70 },
+      { date: "2026-08-29", average: 20, volume: 140 },
+      { date: "2026-08-22", average: 1, volume: 7_000 },
+    ],
+    new Date("2026-08-29T18:00:00Z"),
+  );
+  assert.equal(history.dailyVolume, 30);
+  assert.equal(history.daysWithData, 2);
+  assert.equal(history.windowDays, 7);
+});
+
+void test("shares concurrent history requests and preserves ESI freshness metadata", async (context) => {
+  const typeId = 999_999_991;
+  let fetchCount = 0;
+  const now = new Date();
+  const expiry = new Date(now.getTime() + 300_000);
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (input: RequestInfo | URL) => {
+      fetchCount += 1;
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      assert.ok(url.pathname.endsWith("/history/"));
+      return Promise.resolve(
+        Response.json(
+          [{ date: now.toISOString().slice(0, 10), average: 12, volume: 70 }],
+          {
+            headers: {
+              date: now.toUTCString(),
+              expires: expiry.toUTCString(),
+              "cache-control": "max-age=300",
+            },
+          },
+        ),
+      );
+    },
+  );
+  const results = await Promise.all([
+    getSevenDayMarketMetrics(marketHubs[0].regionId, typeId),
+    getSevenDayMarketMetrics(marketHubs[0].regionId, typeId),
+  ]);
+  assert.equal(fetchCount, 1);
+  assert.equal(results[0].dailyVolume, 10);
+  assert.equal(results[0].daysWithData, 1);
+  assert.equal(results[0].status, "fresh");
+  assert.equal(results[0].expiresAt, new Date(Date.parse(expiry.toUTCString())).toISOString());
 });
 
 void test("calculates five appraisal prices from weighted buy and sell books", () => {
@@ -156,10 +210,17 @@ void test("PLEX overrides every hub and station, including all global pages and 
     await getRegionalOrderPrices(marketHubs[0].regionId, globalPlexMarket.typeId),
     { minSellPrice: 8, maxBuyPrice: 7 },
   );
-  assert.equal(
-    (await getMarketSellOrders(marketHubs[0].regionId, globalPlexMarket.typeId)).length,
-    2,
+  const orderBook = await getRegionalMarketOrderBook(
+    marketHubs[0].regionId,
+    globalPlexMarket.typeId,
   );
+  assert.equal(orderBook.orders.length, 4);
+  assert.equal(orderBook.orders.filter((order) => !order.isBuyOrder).length, 2);
+  assert.ok(orderBook.orders.every((order) => order.typeId === globalPlexMarket.typeId));
+  assert.equal(orderBook.orders[0].systemId, 30000144);
+  assert.equal(orderBook.orders[0].range, "region");
+  assert.ok(orderBook.fetchedAt);
+  assert.ok(orderBook.expiresAt);
   await getSevenDayMarketMetrics(marketHubs[0].regionId, globalPlexMarket.typeId);
   assert.ok(requests.some((url) => url.searchParams.get("page") === "2"));
   assert.ok(requests.some((url) => url.pathname.includes("/history/")));

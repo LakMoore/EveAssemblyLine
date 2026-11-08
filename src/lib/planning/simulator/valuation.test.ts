@@ -58,7 +58,7 @@ async function financialFixture() {
     status: "cached" as const,
   };
   const snapshot: ValuationSnapshot = {
-    version: 1,
+    version: 2,
     capturedAt: source.fetchedAt,
     market: { regionId: 10000002 },
     cloneState: "omega",
@@ -78,6 +78,7 @@ async function financialFixture() {
       costMultipliers: { manufacturing: 1, reaction: 1, copying: 1, invention: 1 },
     })),
     quotes: [],
+    liquidity: [],
   };
   return { request, result, context, snapshot };
 }
@@ -133,6 +134,29 @@ void test("values all five activities from unmodified SDE inputs without changin
   assert.deepEqual(result.lists.planItems, original.lists.planItems);
   assert.deepEqual(result.lists.materialsToBuy, original.lists.materialsToBuy);
   assert.deepEqual(result.lists.haulingTasks, original.lists.haulingTasks);
+});
+
+void test("collects aggregated liquidity quantities from purchases and remaining production demand", async () => {
+  const { result } = await financialFixture();
+  const requirements = collectValuationRequirements(result);
+  const expected = new Map<number, number>();
+  for (const purchase of result.lists.materialsToBuy) {
+    expected.set(purchase.typeId, (expected.get(purchase.typeId) ?? 0) + purchase.quantity);
+  }
+  for (const job of [...result.lists.manufacturingJobs, ...result.lists.reactionJobs]) {
+    for (const contribution of job.demandContributions) {
+      expected.set(
+        job.productTypeId,
+        (expected.get(job.productTypeId) ?? 0) + contribution.quantity,
+      );
+    }
+  }
+  assert.deepEqual(
+    requirements.liquidityQuantities,
+    [...expected]
+      .map(([typeId, quantity]) => ({ typeId, quantity }))
+      .sort((left, right) => left.typeId - right.typeId),
+  );
 });
 
 void test("aggregates fee components and rounds the final total to whole ISK", async () => {

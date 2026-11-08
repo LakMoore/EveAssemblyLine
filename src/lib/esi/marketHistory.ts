@@ -10,17 +10,15 @@ const marketHistoryEntrySchema = z.looseObject({
   average: z.number(),
   volume: z.number().nonnegative(),
 });
-export type SevenDayMarketMetrics = {
+export type SevenDayMarketHistory = {
   averagePrice: number | null;
   dailyVolume: number;
   priceStandardDeviation: number | null;
-};
-export type MarketSellOrder = {
-  orderId: number;
-  typeId: number;
-  price: number;
-  volumeRemain: number;
-  locationId: number;
+  daysWithData: number;
+  windowDays: 7;
+  fetchedAt: string;
+  expiresAt: string;
+  status: "fresh" | "cached";
 };
 export type RegionalOrderPrices = {
   maxBuyPrice: number | null;
@@ -36,12 +34,28 @@ export type RegionalAppraisalPrices = {
 export type RegionalAppraisalPriceType = "buy" | "split" | "sell";
 export type RegionalMarketOrder = {
   orderId?: number;
+  typeId?: number;
   price: number;
   volumeRemain: number;
   isBuyOrder: boolean;
   locationId?: number;
   systemId?: number;
   range?: z.infer<typeof marketOrderRangeSchema>;
+};
+/** One complete order returned by the regional order-book fetcher. */
+export type RegionalMarketOrderBookOrder = RegionalMarketOrder & {
+  orderId: number;
+  typeId: number;
+  locationId: number;
+  systemId: number;
+  range: z.infer<typeof marketOrderRangeSchema>;
+};
+/** Complete regional orders plus source metadata aggregated across every fetched page. */
+export type RegionalMarketOrderBook = {
+  orders: RegionalMarketOrderBookOrder[];
+  fetchedAt: string;
+  expiresAt: string;
+  status: "fresh" | "cached";
 };
 const marketOrderRangeSchema = z.enum([
   "station",
@@ -67,20 +81,37 @@ const esiMarketOrderSchema = z.looseObject({
   system_id: z.number().int().positive(),
   range: marketOrderRangeSchema,
 });
+const pendingHistory = new Map<string, Promise<SevenDayMarketHistory>>();
 
 /** Station and solar-system identity of the hub where the item can be sold. */
 type MarketHubLocation = { stationId: number; systemId: number };
 
-/** Calculates recent market metrics across the latest seven UTC calendar days. */
-export function calculateSevenDayMarketMetrics(
+/** Calculates seven-day metrics and reports how many distinct days had observations. */
+export function calculateSevenDayMarketHistory(
   history: MarketHistoryEntry[],
   currentDate = new Date(),
-): SevenDayMarketMetrics {
+): Pick<
+  SevenDayMarketHistory,
+  "averagePrice" | "dailyVolume" | "priceStandardDeviation" | "daysWithData" | "windowDays"
+> {
+  const recent = recentSevenDayHistory(history, currentDate);
+  return {
+    ...summarizeSevenDayHistory(recent),
+    daysWithData: new Set(recent.map((entry) => entry.date)).size,
+    windowDays: 7,
+  };
+}
+
+/** Selects valid observations from the latest seven UTC calendar days. */
+function recentSevenDayHistory(
+  history: MarketHistoryEntry[],
+  currentDate: Date,
+): MarketHistoryEntry[] {
   const today = new Date(currentDate);
   today.setUTCHours(0, 0, 0, 0);
   const firstDate = new Date(today);
   firstDate.setUTCDate(firstDate.getUTCDate() - 6);
-  const recent = history.filter((entry) => {
+  return history.filter((entry) => {
     const date = new Date(`${entry.date}T00:00:00Z`);
     return (
       date >= firstDate
@@ -91,6 +122,12 @@ export function calculateSevenDayMarketMetrics(
       && entry.volume >= 0
     );
   });
+}
+
+/** Calculates volume-weighted prices and daily volume over a seven-day denominator. */
+function summarizeSevenDayHistory(
+  recent: MarketHistoryEntry[],
+): Pick<SevenDayMarketHistory, "averagePrice" | "dailyVolume" | "priceStandardDeviation"> {
   const totalVolume = recent.reduce((total, entry) => total + entry.volume, 0);
   const weightedValue = recent.reduce((total, entry) => total + entry.average * entry.volume, 0);
   const averagePrice = totalVolume > 0 ? weightedValue / totalVolume : null;
@@ -164,17 +201,35 @@ export function selectRegionalAppraisalPrice(
   return prices.splitPrice;
 }
 
-/** Loads cached ESI history and calculates seven-day average price and daily volume. */
+/** Loads seven-day market metrics and source metadata from the shared ESI history cache. */
 export async function getSevenDayMarketMetrics(
   regionId: number,
   typeId: number,
-): Promise<SevenDayMarketMetrics> {
+): Promise<SevenDayMarketHistory> {
   if (typeId === globalPlexMarket.typeId) regionId = globalPlexMarket.regionId;
-  const response = await requestCachedEsi(
-    `/markets/${regionId}/history/?type_id=${typeId}`,
-    z.array(marketHistoryEntrySchema),
-  );
-  return calculateSevenDayMarketMetrics(response.data ?? []);
+  const key = `${regionId}:${typeId}`;
+  const existing = pendingHistory.get(key);
+  if (existing) return existing;
+  const pending = (async () => {
+    const response = await requestCachedEsi(
+      `/markets/${regionId}/history/?type_id=${typeId}`,
+      z.array(marketHistoryEntrySchema),
+    );
+    if (!response.data) throw new Error("Market history is unavailable.");
+    const now = new Date().toISOString();
+    const fetched = Date.parse(response.headers.get("date") ?? "");
+    const expiry = Date.parse(response.headers.get("expires") ?? "");
+    return {
+      ...calculateSevenDayMarketHistory(response.data),
+      fetchedAt: Number.isFinite(fetched) ? new Date(fetched).toISOString() : now,
+      expiresAt: Number.isFinite(expiry) ? new Date(expiry).toISOString() : now,
+      status: response.fromCache ? ("cached" as const) : ("fresh" as const),
+    };
+  })().finally(() => {
+    pendingHistory.delete(key);
+  });
+  pendingHistory.set(key, pending);
+  return pending;
 }
 
 /** Returns the seven-day average regional trade volume for one type. */
@@ -187,44 +242,42 @@ export async function getRegionalOrderPrices(
   regionId: number,
   typeId: number,
 ): Promise<RegionalOrderPrices> {
-  const orders = await getRegionalMarketOrders(regionId, typeId);
-  const prices = calculateRegionalAppraisalPrices(orders);
+  const orderBook = await getRegionalMarketOrderBook(regionId, typeId);
+  const prices = calculateRegionalAppraisalPrices(orderBook.orders);
   return { maxBuyPrice: prices.maxBuyPrice, minSellPrice: prices.minSellPrice };
 }
 
-/** Loads active buy and sell orders for one regional item order book. */
-export async function getRegionalMarketOrders(
+/** Fetches every regional order page, preserving coverage details and source metadata. */
+export async function getRegionalMarketOrderBook(
   regionId: number,
   typeId: number,
-): Promise<RegionalMarketOrder[]> {
-  return (await getRegionalMarketOrderBook(regionId, typeId)).orders;
-}
-
-/** Loads every order-book page and retains the oldest source time and earliest expiry. */
-async function getRegionalMarketOrderBook(regionId: number, typeId: number) {
+): Promise<RegionalMarketOrderBook> {
   if (typeId === globalPlexMarket.typeId) regionId = globalPlexMarket.regionId;
   const first = await requestCachedEsi(
     `/markets/${regionId}/orders/?order_type=all&type_id=${typeId}&page=1`,
     z.array(esiMarketOrderSchema),
   );
+  if (!first.data) throw new Error("Regional market order book is unavailable.");
   const pages = Number(first.headers.get("x-pages") ?? "1");
   if (!Number.isSafeInteger(pages) || pages < 1 || pages > 1000) {
     throw new Error("ESI returned an invalid order-book page count.");
   }
   const responses = [first];
-  const orders = [...(first.data ?? [])];
+  const orders = [...first.data];
   for (let page = 2; page <= pages; page += 1) {
     const response = await requestCachedEsi(
       `/markets/${regionId}/orders/?order_type=all&type_id=${typeId}&page=${page}`,
       z.array(esiMarketOrderSchema),
     );
+    if (!response.data) throw new Error("Regional market order book page is unavailable.");
     responses.push(response);
-    orders.push(...(response.data ?? []));
+    orders.push(...response.data);
   }
   const now = Date.now();
   return {
     orders: orders.map((order) => ({
       orderId: order.order_id,
+      typeId: order.type_id,
       price: order.price,
       volumeRemain: order.volume_remain,
       isBuyOrder: order.is_buy_order,
@@ -344,45 +397,11 @@ export async function getRegionalAppraisalPrices(
   typeId: number,
   sellStationId?: number,
 ): Promise<RegionalAppraisalPrices> {
+  const orderBook = await getRegionalMarketOrderBook(regionId, typeId);
   return calculateRegionalAppraisalPrices(
-    await getRegionalMarketOrders(regionId, typeId),
+    orderBook.orders,
     typeId === globalPlexMarket.typeId ? undefined : sellStationId,
   );
-}
-
-export async function getMarketSellOrders(
-  regionId: number,
-  typeId: number,
-): Promise<MarketSellOrder[]> {
-  if (typeId === globalPlexMarket.typeId) regionId = globalPlexMarket.regionId;
-  const first = await requestCachedEsi(
-    `/markets/${regionId}/orders/?order_type=all&type_id=${typeId}&page=1`,
-    z.array(esiMarketOrderSchema),
-  );
-  const pages = Number(first.headers.get("x-pages") ?? "1");
-  const orders = [...(first.data ?? [])];
-  for (let page = 2; page <= pages; page += 1) {
-    const response = await requestCachedEsi(
-      `/markets/${regionId}/orders/?order_type=all&type_id=${typeId}&page=${page}`,
-      z.array(esiMarketOrderSchema),
-    );
-    orders.push(...(response.data ?? []));
-  }
-  return orders
-    .filter(
-      (order) =>
-        !order.is_buy_order
-        && order.volume_remain > 0
-        && Number.isFinite(order.price)
-        && order.price >= 0,
-    )
-    .map((order) => ({
-      orderId: order.order_id,
-      typeId: order.type_id,
-      price: order.price,
-      volumeRemain: order.volume_remain,
-      locationId: order.location_id,
-    }));
 }
 
 /** Returns active buy orders placed at the selected station, with actual fillable quantities. */
@@ -391,8 +410,8 @@ export async function getStationBuyOrders(
   typeId: number,
   stationId: number,
 ): Promise<Array<{ price: number; volumeRemain: number }>> {
-  const orders = await getRegionalMarketOrders(regionId, typeId);
-  return orders
+  const orderBook = await getRegionalMarketOrderBook(regionId, typeId);
+  return orderBook.orders
     .filter(
       (order) =>
         order.isBuyOrder
