@@ -1038,8 +1038,9 @@ Components:
     quantities migrate to equal bounds.
   - Require `minQuantity <= maxQuantity`. The difference defines the refill stock unit; equal
     bounds use a stock unit of one.
-  - Refill only when eligible available stock is below the minimum, adding the smallest whole
-    stock-unit multiple that reaches the minimum. The simulator applies this against its shared
+  - Refill only when eligible available stock is below the minimum. Add the largest whole stock-unit
+    multiple that stays at or below Max, so the resulting quantity reaches Min and is as close to
+    Max as stock-unit increments allow. The simulator applies this against its shared
     location-aware allocation before expanding production demand.
 - **LocationDetails**:
   - Manufacturing location (system/station via `/api/reference/locations`).

@@ -64,7 +64,7 @@ export function normalizeStockpileItemQuantities<T extends object>(
 }
 
 /**
- * Returns the gross target that produces the smallest stock-unit multiple needed to reach min.
+ * Returns the greatest attainable stock total no higher than max using whole stock units.
  *
  * @param minQuantity - Minimum desired stock quantity.
  * @param maxQuantity - Maximum desired stock quantity; the range also defines the stock unit.
@@ -88,6 +88,6 @@ export function stockpileTargetQuantity(
   }
   if (availableQuantity >= minQuantity) return minQuantity;
   const stockUnit = maxQuantity - minQuantity || 1;
-  const refillQuantity = Math.ceil((minQuantity - availableQuantity) / stockUnit) * stockUnit;
+  const refillQuantity = Math.floor((maxQuantity - availableQuantity) / stockUnit) * stockUnit;
   return availableQuantity + refillQuantity;
 }

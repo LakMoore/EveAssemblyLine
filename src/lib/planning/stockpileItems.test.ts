@@ -46,8 +46,10 @@ void test("rejects incomplete or inverted stockpile ranges", () => {
   assert.equal(normalizeStockpileQuantityRange({ quantity: 0 }), null);
 });
 
-void test("refills the smallest stock-unit multiple needed to reach minimum", () => {
-  assert.equal(stockpileTargetQuantity(10, 12, 0), 10);
+void test("refills to the maximum attainable total using stock-unit multiples", () => {
+  assert.equal(stockpileTargetQuantity(6, 8, 0), 8);
+  assert.equal(stockpileTargetQuantity(6, 8, 1) - 1, 6);
+  assert.equal(stockpileTargetQuantity(10, 12, 0), 12);
   assert.equal(stockpileTargetQuantity(10, 12, 7) - 7, 4);
   assert.equal(stockpileTargetQuantity(10, 12, 9) - 9, 2);
   assert.equal(stockpileTargetQuantity(10, 12, 10), 10);

@@ -248,7 +248,15 @@ void test("declares an exact SDE-backed manufacturing job without inventing avai
   );
 });
 
-void test("uses current stock and stock-unit multiples for minimum stockpile demand", async () => {
+void test("uses current stock and stock-unit multiples for bounded stockpile demand", async () => {
+  const stockpileItem = {
+    typeId: 34,
+    minQuantity: 10,
+    maxQuantity: 12,
+    me: 0,
+    te: 0,
+    fromCompression: false,
+  };
   const stockpile = {
     id: "minimum-stock",
     name: "Minimum stock",
@@ -260,16 +268,7 @@ void test("uses current stock and stock-unit multiples for minimum stockpile dem
       copying: 50,
       invention: 60,
     },
-    items: [
-      {
-        typeId: 34,
-        minQuantity: 10,
-        maxQuantity: 12,
-        me: 0,
-        te: 0,
-        fromCompression: false,
-      },
-    ],
+    items: [stockpileItem],
   };
   const baseRequest = {
     stockpiles: [stockpile],
@@ -280,15 +279,23 @@ void test("uses current stock and stock-unit multiples for minimum stockpile dem
     },
     simulation: { version: 1 },
   };
-  for (const [currentQuantity, expectedDemand] of [
-    [0, 10],
-    [7, 4],
-    [9, 2],
-    [10, 0],
-    [11, 0],
+  for (const [minQuantity, maxQuantity, currentQuantity, expectedDemand] of [
+    [6, 8, 0, 8],
+    [6, 8, 1, 6],
+    [10, 12, 0, 12],
+    [10, 12, 7, 4],
+    [10, 12, 9, 2],
+    [10, 12, 10, 0],
+    [10, 12, 11, 0],
   ]) {
     const request = parseSimulatorRequest({
       ...baseRequest,
+      stockpiles: [
+        {
+          ...stockpile,
+          items: [{ ...stockpileItem, minQuantity, maxQuantity }],
+        },
+      ],
       assets:
         currentQuantity === 0
           ? []
