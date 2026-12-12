@@ -18,6 +18,8 @@ import { Label } from "./ui/label";
 type PasteResult = Partial<TypeMetadata> & {
   name: string;
   quantity?: number;
+  minQuantity?: number;
+  maxQuantity?: number;
   error?: string;
 };
 
@@ -25,6 +27,8 @@ type PasteListItem = {
   typeId: number;
   name: string;
   quantity?: number;
+  minQuantity?: number;
+  maxQuantity?: number;
   category?: string;
   assemblyLineGroup?: string;
 };

@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Clipboard, Copy, ListRestart, Save, Trash2, WandSparkles, X } from "lucide-react";
 import type {
-  ClientBuildItem,
   ClientPlanStockpile,
+  ClientStockpileItem,
   PlanStockpileLocations,
 } from "@/lib/planning/types";
 import type { ProductionActivity, ProductionGroupKey } from "@/lib/planning/productionGroups";
@@ -43,6 +43,7 @@ import {
   expandStockpileItems,
   reconcileStockpilePaste,
 } from "@/lib/planning/stockpileFittings";
+import { adjustStockpileQuantityRange } from "@/lib/planning/stockpileItems";
 import { fetchTypeMetadata } from "@/lib/reference/types";
 import { Spinner } from "@/components/ui/spinner";
 import PasteListDialog from "@/components/PasteListDialog";
@@ -83,6 +84,20 @@ function locationBonus(option: ActivityLocationOption, bonus: LocationBonus) {
   if (bonus === "reprocessing") return option.baseYield;
   if (bonus === "manufacturing") return option.baseManufacturingMe;
   return 0;
+}
+
+/** Checks whether a stockpile quantity is a positive, exactly representable integer. */
+function isPositiveSafeInteger(quantity: number): boolean {
+  return Number.isSafeInteger(quantity) && quantity > 0;
+}
+
+/** Returns a validation message when the stockpile bounds are invalid. */
+function getStockpileRangeError(minQuantity: number, maxQuantity: number): string | undefined {
+  if (!isPositiveSafeInteger(minQuantity) || !isPositiveSafeInteger(maxQuantity)) {
+    return "Min and Max must be positive whole numbers within the supported range.";
+  }
+  if (minQuantity > maxQuantity) return "Min must not exceed Max.";
+  return undefined;
 }
 
 function formatLocationBonus(option: ActivityLocationOption, bonus: LocationBonus) {
@@ -239,16 +254,20 @@ const activityLocationFields: Array<{
 ];
 
 function addItems(
-  current: ClientBuildItem[],
+  current: ClientStockpileItem[],
   importedItems: Array<{
     name: string;
     typeId: number;
     quantity?: number;
+    minQuantity?: number;
+    maxQuantity?: number;
     category?: string;
   }>,
-): ClientBuildItem[] {
+): ClientStockpileItem[] {
   const next = current.map((item) => ({ ...item }));
   for (const imported of importedItems) {
+    const minQuantity = imported.minQuantity ?? imported.quantity ?? 1;
+    const maxQuantity = imported.maxQuantity ?? imported.quantity ?? minQuantity;
     const existingIndex = next.findIndex(
       (item) => !item.fitting && item.typeId === imported.typeId && !item.fromCompression,
     );
@@ -256,13 +275,15 @@ function addItems(
       existingIndex >= 0
         ? {
             ...next[existingIndex],
-            quantity: next[existingIndex].quantity + (imported.quantity ?? 1),
+            minQuantity: next[existingIndex].minQuantity + minQuantity,
+            maxQuantity: next[existingIndex].maxQuantity + maxQuantity,
           }
         : {
             name: imported.name,
             categoryName: imported.category ?? "Unknown",
             typeId: imported.typeId,
-            quantity: imported.quantity ?? 1,
+            minQuantity,
+            maxQuantity,
             me: 0,
             te: 0,
             fromCompression: false,
@@ -520,7 +541,7 @@ function StockpileItemsContent({
     };
   }, []);
 
-  function updateItems(items: ClientBuildItem[]) {
+  function updateItems(items: ClientStockpileItem[]) {
     onChange({ ...draft, items });
   }
 
@@ -528,7 +549,13 @@ function StockpileItemsContent({
     try {
       if (!draft.items.some((item) => item.fitting)) {
         await navigator.clipboard.writeText(
-          draft.items.map((item) => `${item.name}\t${item.quantity}`).join("\n"),
+          draft.items
+            .map((item) =>
+              item.minQuantity === item.maxQuantity
+                ? `${item.name}\t${item.minQuantity}`
+                : `${item.name}\t${item.minQuantity}-${item.maxQuantity}`,
+            )
+            .join("\n"),
         );
         return;
       }
@@ -544,7 +571,7 @@ function StockpileItemsContent({
         expanded
           .map(
             (item) =>
-              `${names.get(item.typeId) ?? draft.items.find((entry) => !entry.fitting && entry.typeId === item.typeId)?.name ?? `Type ${item.typeId}`}\t${item.quantity}`,
+              `${names.get(item.typeId) ?? draft.items.find((entry) => !entry.fitting && entry.typeId === item.typeId)?.name ?? `Type ${item.typeId}`}\t${item.minQuantity === item.maxQuantity ? item.minQuantity : `${item.minQuantity}-${item.maxQuantity}`}`,
           )
           .join("\n"),
       );
@@ -593,7 +620,9 @@ function StockpileItemsContent({
           <div className="mr-auto min-w-0">
             <h3 className="text-sm font-medium">What you want to stock</h3>
             <p className="text-xs text-muted-foreground">
-              This list is planned only for this destination.
+              Refill below Min in whole stock units; the difference between Min and Max sets the
+              stock unit. If Min exceeds Max, Max is raised to Min; if Max falls below Min, Min is
+              lowered to Max.
             </p>
           </div>
           <Button
@@ -636,90 +665,163 @@ function StockpileItemsContent({
           </Empty>
         ) : (
           <div className="flex min-w-0 flex-col gap-2">
-            {draft.items.map((item, index) => (
-              <div
-                className={cn(
-                  "grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)_8rem_2rem] items-center gap-2 transition-opacity",
-                  item.isIncluded === false && "opacity-50",
-                )}
-                key={
-                  item.fitting
-                    ? `fitting:${item.fitting.id}`
-                    : `${item.typeId}-${item.fromCompression}`
-                }
-              >
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Switch
-                        className="mx-1 shrink-0"
-                        aria-label={`Include ${item.name} in plan`}
-                        checked={item.isIncluded !== false}
-                        onCheckedChange={(isIncluded) => {
+            <div className="hidden min-w-0 grid-cols-[2.5rem_minmax(0,1fr)_5rem_5rem_2rem] items-center gap-2 text-xs text-muted-foreground sm:grid">
+              <span aria-hidden="true" />
+              <span aria-hidden="true" />
+              <span className="text-right">Min</span>
+              <span className="text-right">Max</span>
+              <span aria-hidden="true" />
+            </div>
+            {draft.items.map((item, index) => {
+              const rangeError = getStockpileRangeError(item.minQuantity, item.maxQuantity);
+              const rangeErrorId = `stockpile-item-range-error-${index}`;
+              return (
+                <div
+                  className={cn(
+                    "grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)_2rem] items-center gap-2 transition-opacity sm:grid-cols-[2.5rem_minmax(0,1fr)_5rem_5rem_2rem]",
+                    item.isIncluded === false && "opacity-50",
+                  )}
+                  key={
+                    item.fitting
+                      ? `fitting:${item.fitting.id}`
+                      : `${item.typeId}-${item.fromCompression}`
+                  }
+                >
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Switch
+                          className="mx-1 shrink-0"
+                          aria-label={`Include ${item.name} in plan`}
+                          checked={item.isIncluded !== false}
+                          onCheckedChange={(isIncluded) => {
+                            updateItems(
+                              draft.items.map((entry, itemIndex) =>
+                                itemIndex === index ? { ...entry, isIncluded } : entry,
+                              ),
+                            );
+                          }}
+                        />
+                      }
+                    />
+                    <TooltipContent>Include in stockpile?</TooltipContent>
+                  </Tooltip>
+                  <TypeIdentity
+                    name={item.name}
+                    typeId={item.typeId}
+                    subline={item.fitting ? "Fitting" : undefined}
+                    linkPath={item.fitting ? null : undefined}
+                    variation={
+                      item.iconCategory === "bpo"
+                        ? "bp"
+                        : item.iconCategory === "bpc" || item.iconCategory === "reactionformula"
+                          ? "bpc"
+                          : "icon"
+                    }
+                    className="min-w-0"
+                  />
+                  <div className="col-span-2 col-start-2 row-start-2 flex min-w-0 items-center gap-2 sm:contents">
+                    <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground sm:block">
+                      <span className="shrink-0 sm:sr-only">Min</span>
+                      <Input
+                        className="min-w-0 flex-1 text-right"
+                        type={editingQuantityIndex === index ? "number" : "text"}
+                        min="1"
+                        step="1"
+                        value={
+                          editingQuantityIndex === index
+                            ? item.minQuantity
+                            : item.minQuantity.toLocaleString(language)
+                        }
+                        aria-label={`${item.name} minimum quantity`}
+                        aria-invalid={rangeError !== undefined}
+                        aria-describedby={rangeError ? rangeErrorId : undefined}
+                        onFocus={() => {
+                          setEditingQuantityIndex(index);
+                        }}
+                        onBlur={() => {
+                          setEditingQuantityIndex(null);
+                        }}
+                        onChange={(event) => {
+                          const minQuantity = Math.max(1, Number(event.target.value) || 1);
                           updateItems(
                             draft.items.map((entry, itemIndex) =>
-                              itemIndex === index ? { ...entry, isIncluded } : entry,
+                              itemIndex === index
+                                ? {
+                                    ...entry,
+                                    ...adjustStockpileQuantityRange(
+                                      entry,
+                                      "minQuantity",
+                                      minQuantity,
+                                    ),
+                                  }
+                                : entry,
                             ),
                           );
                         }}
                       />
-                    }
-                  />
-                  <TooltipContent>Include in stockpile?</TooltipContent>
-                </Tooltip>
-                <TypeIdentity
-                  name={item.name}
-                  typeId={item.typeId}
-                  subline={item.fitting ? "Fitting" : undefined}
-                  linkPath={item.fitting ? null : undefined}
-                  variation={
-                    item.iconCategory === "bpo"
-                      ? "bp"
-                      : item.iconCategory === "bpc" || item.iconCategory === "reactionformula"
-                        ? "bpc"
-                        : "icon"
-                  }
-                  className="min-w-0"
-                />
-                <Input
-                  className="text-right"
-                  type={editingQuantityIndex === index ? "number" : "text"}
-                  min="1"
-                  step="1"
-                  value={
-                    editingQuantityIndex === index
-                      ? item.quantity
-                      : item.quantity.toLocaleString(language)
-                  }
-                  aria-label={`${item.name} quantity`}
-                  onFocus={() => {
-                    setEditingQuantityIndex(index);
-                  }}
-                  onBlur={() => {
-                    setEditingQuantityIndex(null);
-                  }}
-                  onChange={(event) => {
-                    const quantity = Math.max(1, Number(event.target.value) || 1);
-                    updateItems(
-                      draft.items.map((entry, itemIndex) =>
-                        itemIndex === index ? { ...entry, quantity } : entry,
-                      ),
-                    );
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="icon-sm"
-                  aria-label={`Remove ${item.name}`}
-                  onClick={() => {
-                    updateItems(draft.items.filter((_, itemIndex) => itemIndex !== index));
-                  }}
-                >
-                  <Trash2 aria-hidden="true" />
-                </Button>
-              </div>
-            ))}
+                    </label>
+                    <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground sm:block">
+                      <span className="shrink-0 sm:sr-only">Max</span>
+                      <Input
+                        className="min-w-0 flex-1 text-right"
+                        type={editingQuantityIndex === index ? "number" : "text"}
+                        min="1"
+                        step="1"
+                        value={
+                          editingQuantityIndex === index
+                            ? item.maxQuantity
+                            : item.maxQuantity.toLocaleString(language)
+                        }
+                        aria-label={`${item.name} maximum quantity`}
+                        aria-invalid={rangeError !== undefined}
+                        aria-describedby={rangeError ? rangeErrorId : undefined}
+                        onFocus={() => {
+                          setEditingQuantityIndex(index);
+                        }}
+                        onBlur={() => {
+                          setEditingQuantityIndex(null);
+                        }}
+                        onChange={(event) => {
+                          const maxQuantity = Math.max(1, Number(event.target.value) || 1);
+                          updateItems(
+                            draft.items.map((entry, itemIndex) =>
+                              itemIndex === index
+                                ? {
+                                    ...entry,
+                                    ...adjustStockpileQuantityRange(
+                                      entry,
+                                      "maxQuantity",
+                                      maxQuantity,
+                                    ),
+                                  }
+                                : entry,
+                            ),
+                          );
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="icon-sm"
+                    aria-label={`Remove ${item.name}`}
+                    className="col-start-3 row-start-1 sm:col-auto sm:row-auto"
+                    onClick={() => {
+                      updateItems(draft.items.filter((_, itemIndex) => itemIndex !== index));
+                    }}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                  {rangeError && (
+                    <span id={rangeErrorId} className="sr-only">
+                      {rangeError}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -732,6 +834,8 @@ function StockpileItemsContent({
       {isPasteOpen && (
         <PasteListDialog
           language={language}
+          description="Use one item per line. A single quantity sets both bounds; use Type<TAB>Min-Max for a range."
+          placeholder={"Raven 2\nVargur 1\nMarshal\t10-12"}
           currentItems={draft.items.filter((item) => !item.fitting)}
           onCancel={() => {
             setIsPasteOpen(false);
@@ -981,6 +1085,16 @@ export function PlannerStockpileItemsDialog({
 
   function saveDraft() {
     setError("");
+    const invalidItem = currentDraft.items
+      .map((item) => ({
+        item,
+        rangeError: getStockpileRangeError(item.minQuantity, item.maxQuantity),
+      }))
+      .find(({ rangeError }) => rangeError !== undefined);
+    if (invalidItem) {
+      setError(`${invalidItem.item.name}: ${invalidItem.rangeError}`);
+      return;
+    }
     if (onSave(currentDraft) !== false) onOpenChange(false);
   }
 

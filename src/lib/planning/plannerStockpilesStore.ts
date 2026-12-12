@@ -1,10 +1,24 @@
-import type { ClientBuildItem, ClientPlanStockpile, PlanStockpileLocations } from "./types";
+import type { ClientPlanStockpile, ClientStockpileItem, PlanStockpileLocations } from "./types";
 import { productionGroupDefinitions } from "./productionGroups";
 import { buildStoreName, getPlanningDatabase } from "./planningDatabase";
 import { stockpileFittingSnapshotSchema } from "./stockpileFittings";
+import {
+  normalizeStockpileItemQuantities,
+  normalizeStockpileQuantityRange,
+} from "./stockpileItems";
 
 const stockpilesKey = "current-stockpiles";
 const legacyStockpilesKey = "current-buckets";
+
+type StoredClientStockpileItem = Omit<ClientStockpileItem, "minQuantity" | "maxQuantity"> & {
+  quantity?: number;
+  minQuantity?: number;
+  maxQuantity?: number;
+};
+
+type StoredClientPlanStockpile = Omit<ClientPlanStockpile, "items"> & {
+  items: StoredClientStockpileItem[];
+};
 
 function isStockpileLocations(value: unknown): value is PlanStockpileLocations {
   if (!value || typeof value !== "object") return false;
@@ -19,7 +33,7 @@ function isStockpileLocations(value: unknown): value is PlanStockpileLocations {
   ].every((locationId) => Number.isSafeInteger(locationId) && Number(locationId) !== 0);
 }
 
-function isClientBuildItem(value: unknown): value is ClientBuildItem {
+function isClientBuildItem(value: unknown): value is StoredClientStockpileItem {
   if (!value || typeof value !== "object") return false;
   const item = value as Record<string, unknown>;
   const fitting =
@@ -28,8 +42,7 @@ function isClientBuildItem(value: unknown): value is ClientBuildItem {
     typeof item.name === "string"
     && typeof item.categoryName === "string"
     && Number.isSafeInteger(item.typeId)
-    && Number.isSafeInteger(item.quantity)
-    && Number(item.quantity) > 0
+    && normalizeStockpileQuantityRange(item) !== null
     && typeof item.me === "number"
     && typeof item.te === "number"
     && typeof item.fromCompression === "boolean"
@@ -38,13 +51,19 @@ function isClientBuildItem(value: unknown): value is ClientBuildItem {
   );
 }
 
-function normalizeStockpile(stockpile: ClientPlanStockpile): ClientPlanStockpile {
+function normalizeStockpile(stockpile: StoredClientPlanStockpile): ClientPlanStockpile {
   return {
     ...stockpile,
-    items: stockpile.items.map((item) => ({
-      ...item,
-      isIncluded: item.isIncluded !== false,
-    })),
+    items: stockpile.items.map((item) => {
+      const normalizedItem = normalizeStockpileItemQuantities(item);
+      if (!normalizedItem) {
+        throw new Error("Saved stockpile item has an invalid quantity range.");
+      }
+      return {
+        ...normalizedItem,
+        isIncluded: item.isIncluded !== false,
+      };
+    }),
   };
 }
 
@@ -77,7 +96,7 @@ function isReprocessingEfficiencies(
     );
 }
 
-function isClientPlanStockpile(value: unknown): value is ClientPlanStockpile {
+function isClientPlanStockpile(value: unknown): value is StoredClientPlanStockpile {
   if (!value || typeof value !== "object") return false;
   const stockpile = value as Record<string, unknown>;
   return (

@@ -1,6 +1,8 @@
 export type ParsedPasteItem = {
   name: string;
   quantity?: number;
+  minQuantity?: number;
+  maxQuantity?: number;
 };
 
 function isIntegerValue(value: string): boolean {
@@ -13,6 +15,16 @@ function parseTsvLines(lines: string[]): ParsedPasteItem[] {
     .flatMap((line) => {
       const [name = "", quantityText = ""] = line.split("\t").map((value) => value.trim());
       if (name.length === 0) return [];
+      const range = quantityText.match(/^(\d[\d,]*)\s*-\s*(\d[\d,]*)$/);
+      if (range && isIntegerValue(range[1]) && isIntegerValue(range[2])) {
+        return [
+          {
+            name,
+            minQuantity: Number(range[1].replaceAll(",", "")),
+            maxQuantity: Number(range[2].replaceAll(",", "")),
+          },
+        ];
+      }
       if (!isIntegerValue(quantityText)) return [{ name }];
       return [{ name, quantity: Number(quantityText.replaceAll(",", "")) }];
     });

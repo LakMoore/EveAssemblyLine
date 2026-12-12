@@ -9,6 +9,7 @@ import {
 import { isAncientRelicType } from "@/lib/reference/category";
 import { productionGroupForType } from "@/lib/planning/productionGroups";
 import type { PlanStockpile } from "@/lib/planning/types";
+import { stockpileTargetQuantity } from "@/lib/planning/stockpileItems";
 import { SimulationAllocator, type BlueprintClaim } from "./allocator";
 import type { SimulationContext } from "./context";
 import type { DependencyGraph } from "./dependencyGraph";
@@ -271,6 +272,10 @@ class IndustryDemandSimulation {
   private readonly blueprintPurchases: SimulationBlueprintPurchase[] = [];
   private readonly reusableBlueprintShortages = new Set<string>();
   private readonly warnings: SimulationWarning[];
+  private readonly stockpileTargetQuantities = new WeakMap<
+    PlanStockpile["items"][number],
+    number
+  >();
   private readonly blueprintShortages: BlueprintShortage[] = [];
   private readonly blueprintShortagesByKey = new Map<string, BlueprintShortage>();
   private readonly skillRequirements = new Map<
@@ -350,16 +355,17 @@ class IndustryDemandSimulation {
               Number(!this.allocator.hasSameSystemRemoteSupply(left.typeId, leftLocationId))
                 - Number(!this.allocator.hasSameSystemRemoteSupply(right.typeId, rightLocationId))
               || left.typeId - right.typeId
-              || left.quantity - right.quantity
+              || left.minQuantity - right.minQuantity
               || left.me - right.me
               || left.te - right.te
             );
           });
           for (const item of items) {
             const isReprocessingInput = isSimulatorReprocessingType(this.context, item.typeId);
+            const targetQuantity = this.getStockpileTargetQuantity(item);
             const requiredQuantity = isReprocessingInput
-              ? this.reprocessingSourceQuantity(item.typeId, item.quantity)
-              : item.quantity;
+              ? this.reprocessingSourceQuantity(item.typeId, targetQuantity)
+              : targetQuantity;
             const account: SimulationLedgerAccount = {
               locationId: isReprocessingInput
                 ? stockpile.locations.reprocessing
@@ -369,7 +375,7 @@ class IndustryDemandSimulation {
             const source = this.demandSource(
               stockpile,
               item.typeId,
-              item.quantity,
+              targetQuantity,
               item.typeId,
               requiredQuantity,
               account.locationId,
@@ -850,17 +856,40 @@ class IndustryDemandSimulation {
         || left.id.localeCompare(right.id),
     );
     for (const stockpile of stockpiles) {
-      const items = [...stockpile.items].sort(
-        (left, right) => left.typeId - right.typeId || left.quantity - right.quantity,
-      );
-      for (const item of items) {
-        if (isSimulatorReprocessingType(this.context, item.typeId)) continue;
-        const coveredByExistingSupply = this.allocator.previewOrdinarySupply(
-          item.typeId,
-          item.quantity,
-          stockpile.locations.stock,
+      const items = [...stockpile.items].sort((left, right) => {
+        const leftLocationId = isSimulatorReprocessingType(this.context, left.typeId)
+          ? stockpile.locations.reprocessing
+          : stockpile.locations.stock;
+        const rightLocationId = isSimulatorReprocessingType(this.context, right.typeId)
+          ? stockpile.locations.reprocessing
+          : stockpile.locations.stock;
+        return (
+          Number(!this.allocator.hasSameSystemRemoteSupply(left.typeId, leftLocationId))
+            - Number(!this.allocator.hasSameSystemRemoteSupply(right.typeId, rightLocationId))
+          || left.typeId - right.typeId
+          || left.minQuantity - right.minQuantity
+          || left.me - right.me
+          || left.te - right.te
         );
-        const quantityToBuild = item.quantity - coveredByExistingSupply;
+      });
+      for (const item of items) {
+        const isReprocessingInput = isSimulatorReprocessingType(this.context, item.typeId);
+        const destinationLocationId = isReprocessingInput
+          ? stockpile.locations.reprocessing
+          : stockpile.locations.stock;
+        const coveredByExistingSupply = this.allocator.previewStockpileSupply(
+          item.typeId,
+          item.minQuantity,
+          destinationLocationId,
+        );
+        const targetQuantity = stockpileTargetQuantity(
+          item.minQuantity,
+          item.maxQuantity,
+          coveredByExistingSupply,
+        );
+        this.stockpileTargetQuantities.set(item, targetQuantity);
+        if (isReprocessingInput) continue;
+        const quantityToBuild = targetQuantity - coveredByExistingSupply;
         this.reserveProductionInputs(item.typeId, quantityToBuild, stockpile, new Set());
       }
     }
@@ -879,21 +908,31 @@ class IndustryDemandSimulation {
     );
     for (const stockpile of stockpiles) {
       for (const item of [...stockpile.items].sort(
-        (left, right) => left.typeId - right.typeId || left.quantity - right.quantity,
+        (left, right) => left.typeId - right.typeId || left.minQuantity - right.minQuantity,
       )) {
         const reprocessingInput = isSimulatorReprocessingType(this.context, item.typeId);
         const destinationLocationId = reprocessingInput
           ? stockpile.locations.reprocessing
           : stockpile.locations.stock;
+        const targetQuantity = this.getStockpileTargetQuantity(item);
         this.allocator.reserveLocalStockpileDemand(
           item.typeId,
           reprocessingInput
-            ? this.reprocessingSourceQuantity(item.typeId, item.quantity)
-            : item.quantity,
+            ? this.reprocessingSourceQuantity(item.typeId, targetQuantity)
+            : targetQuantity,
           destinationLocationId,
         );
       }
     }
+  }
+
+  /** Returns the target quantity calculated during the shared stock-allocation prepass. */
+  private getStockpileTargetQuantity(item: PlanStockpile["items"][number]): number {
+    const targetQuantity = this.stockpileTargetQuantities.get(item);
+    if (targetQuantity === undefined) {
+      throw new Error(`Missing calculated stockpile target for type ${item.typeId}.`);
+    }
+    return targetQuantity;
   }
 
   private reprocessingSourceQuantity(typeId: number, quantity: number): number {

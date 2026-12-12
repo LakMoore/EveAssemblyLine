@@ -1,6 +1,7 @@
 import { savedFittingSchema, type SavedFitting } from "@/lib/fittings/model";
-import type { ClientBuildItem, PlanBuildItem } from "./types";
+import type { ClientStockpileItem, PlanStockpileItem } from "./types";
 import { reconcilePasteListItems, type PasteListMode } from "@/lib/reference/pasteListOperations";
+import { normalizeStockpileQuantityRange } from "./stockpileItems";
 
 /** By-value fitting contents remain usable even after the library entry is deleted. */
 export const stockpileFittingSnapshotSchema = savedFittingSchema.pick({
@@ -14,45 +15,60 @@ export type StockpileFittingSnapshot = ReturnType<typeof stockpileFittingSnapsho
 
 /** Reconciles type paste results without retaining fitting demand when replacing the whole list. */
 export function reconcileStockpilePaste(
-  current: ClientBuildItem[],
-  result: Array<{ typeId: number; name: string; quantity?: number; category?: string }>,
+  current: ClientStockpileItem[],
+  result: Array<{
+    typeId: number;
+    name: string;
+    quantity?: number;
+    minQuantity?: number;
+    maxQuantity?: number;
+    category?: string;
+  }>,
   mode: PasteListMode,
-): ClientBuildItem[] {
+): ClientStockpileItem[] {
   return [
     ...(mode === "replace" ? [] : current.filter((item) => item.fitting)),
     ...reconcilePasteListItems(
       current.filter((item) => !item.fitting),
       result,
-      (item) => ({
-        name: item.name,
-        categoryName: item.category ?? "Unknown",
-        typeId: item.typeId,
-        quantity: item.quantity ?? 1,
-        me: 0,
-        te: 0,
-        fromCompression: false,
-        isIncluded: true,
-      }),
+      (item) => {
+        const quantityRange = normalizeStockpileQuantityRange(item) ?? {
+          minQuantity: 1,
+          maxQuantity: 1,
+        };
+        return {
+          name: item.name,
+          categoryName: item.category ?? "Unknown",
+          typeId: item.typeId,
+          ...quantityRange,
+          me: 0,
+          te: 0,
+          fromCompression: false,
+          isIncluded: true,
+        };
+      },
     ),
   ];
 }
 
 /** Adds one fitting, incrementing its existing row without refreshing its saved snapshot. */
 export function addStockpileFitting(
-  items: ClientBuildItem[],
+  items: ClientStockpileItem[],
   fitting: SavedFitting,
-): ClientBuildItem[] {
+): ClientStockpileItem[] {
   const existing = items.find((item) => item.fitting?.id === fitting.id);
   if (existing) {
-    const quantity = checkedQuantity(existing.quantity + 1);
-    return items.map((item) => (item === existing ? { ...item, quantity } : item));
+    const minQuantity = checkedQuantity(existing.minQuantity + 1);
+    const maxQuantity = checkedQuantity(existing.maxQuantity + 1);
+    return items.map((item) => (item === existing ? { ...item, minQuantity, maxQuantity } : item));
   }
   return [
     {
       name: fitting.name,
       typeId: fitting.shipTypeId,
       categoryName: "Fitting",
-      quantity: 1,
+      minQuantity: 1,
+      maxQuantity: 1,
       me: 0,
       te: 0,
       fromCompression: false,
@@ -76,15 +92,18 @@ function checkedQuantity(quantity: number): number {
 }
 
 /** Expands included fitting snapshots to hull and item demand at the simulator boundary. */
-export function expandStockpileItems(items: readonly ClientBuildItem[]): PlanBuildItem[] {
-  const expanded: PlanBuildItem[] = [];
+export function expandStockpileItems(items: readonly ClientStockpileItem[]): PlanStockpileItem[] {
+  const expanded: PlanStockpileItem[] = [];
   for (const item of items) {
     if (item.isIncluded === false) continue;
-    const quantity = checkedQuantity(item.quantity);
+    const quantityRange = normalizeStockpileQuantityRange(item);
+    if (!quantityRange) {
+      throw new Error(`Invalid stockpile quantity range for ${item.name}.`);
+    }
     if (!item.fitting) {
       expanded.push({
         typeId: item.typeId,
-        quantity,
+        ...quantityRange,
         me: item.me,
         te: item.te,
         fromCompression: item.fromCompression,
@@ -93,17 +112,31 @@ export function expandStockpileItems(items: readonly ClientBuildItem[]): PlanBui
     }
     const snapshot = stockpileFittingSnapshotSchema.safeParse(item.fitting);
     if (!snapshot.success) throw new Error(`Invalid saved fitting contents for ${item.name}.`);
-    const totals = new Map<number, number>([[snapshot.data.shipTypeId, quantity]]);
+    const totals = new Map<number, { minQuantity: number; maxQuantity: number }>([
+      [
+        snapshot.data.shipTypeId,
+        {
+          minQuantity: checkedQuantity(quantityRange.minQuantity),
+          maxQuantity: checkedQuantity(quantityRange.maxQuantity),
+        },
+      ],
+    ]);
     for (const component of snapshot.data.items) {
+      const current = totals.get(component.type_id) ?? { minQuantity: 0, maxQuantity: 0 };
       totals.set(
         component.type_id,
-        checkedQuantity(
-          (totals.get(component.type_id) ?? 0) + checkedQuantity(component.quantity * quantity),
-        ),
+        {
+          minQuantity: checkedQuantity(
+            current.minQuantity + checkedQuantity(component.quantity * quantityRange.minQuantity),
+          ),
+          maxQuantity: checkedQuantity(
+            current.maxQuantity + checkedQuantity(component.quantity * quantityRange.maxQuantity),
+          ),
+        },
       );
     }
-    for (const [typeId, total] of totals) {
-      expanded.push({ typeId, quantity: total, me: 0, te: 0, fromCompression: false });
+    for (const [typeId, quantityRange] of totals) {
+      expanded.push({ typeId, ...quantityRange, me: 0, te: 0, fromCompression: false });
     }
   }
   return expanded;

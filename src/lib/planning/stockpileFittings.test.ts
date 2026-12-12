@@ -28,8 +28,9 @@ void test("adds a detached snapshot and merges repeated selections by fitting ID
   const first = addStockpileFitting([], fitting);
   const next = addStockpileFitting(first, { ...fitting, items: [] });
   assert.equal(next.length, 1);
-  assert.equal(next[0].quantity, 2);
-  assert.equal(first[0].quantity, 1);
+  assert.equal(next[0].minQuantity, 2);
+  assert.equal(next[0].maxQuantity, 2);
+  assert.equal(first[0].minQuantity, 1);
   assert.deepEqual(next[0].fitting?.items, fitting.items);
   assert.notEqual(first[0].fitting?.items, fitting.items);
   assert.notEqual(first[0].fitting?.items[0], fitting.items[0]);
@@ -40,13 +41,14 @@ void test("adds a detached snapshot and merges repeated selections by fitting ID
 
 void test("expands n hulls and every module/ammo stack without a library lookup", () => {
   const items = addStockpileFitting([], fitting);
-  items[0].quantity = 3;
+  items[0].minQuantity = 3;
+  items[0].maxQuantity = 3;
   assert.deepEqual(
     expandStockpileItems(items),
     [
-      { typeId: 100, quantity: 3, me: 0, te: 0, fromCompression: false },
-      { typeId: 200, quantity: 6, me: 0, te: 0, fromCompression: false },
-      { typeId: 300, quantity: 150, me: 0, te: 0, fromCompression: false },
+      { typeId: 100, minQuantity: 3, maxQuantity: 3, me: 0, te: 0, fromCompression: false },
+      { typeId: 200, minQuantity: 6, maxQuantity: 6, me: 0, te: 0, fromCompression: false },
+      { typeId: 300, minQuantity: 150, maxQuantity: 150, me: 0, te: 0, fromCompression: false },
     ],
   );
   assert.deepEqual(expandStockpileItems([{ ...items[0], isIncluded: false }]), []);
@@ -56,7 +58,8 @@ void test("separates fittings sharing a hull from ordinary type rows", () => {
   const normal = {
     name: "Hull",
     typeId: 100,
-    quantity: 4,
+    minQuantity: 4,
+    maxQuantity: 6,
     categoryName: "Ships",
     me: 3,
     te: 4,
@@ -69,14 +72,21 @@ void test("separates fittings sharing a hull from ordinary type rows", () => {
   assert.equal(items.length, 3);
   assert.deepEqual(
     expandStockpileItems([normal]),
-    [{ typeId: 100, quantity: 4, me: 3, te: 4, fromCompression: false }],
+    [{ typeId: 100, minQuantity: 4, maxQuantity: 6, me: 3, te: 4, fromCompression: false }],
   );
 });
 
 void test("rejects malformed snapshots and unsafe expanded quantities", () => {
   const items = addStockpileFitting([], fitting);
   assert.throws(
-    () => expandStockpileItems([{ ...items[0], quantity: Number.MAX_SAFE_INTEGER }]),
+    () =>
+      expandStockpileItems([
+        {
+          ...items[0],
+          minQuantity: Number.MAX_SAFE_INTEGER,
+          maxQuantity: Number.MAX_SAFE_INTEGER,
+        },
+      ]),
     /safe integers/,
   );
   assert.equal(
@@ -90,7 +100,8 @@ void test("rejects malformed snapshots and unsafe expanded quantities", () => {
 
 void test("the actual simulator request expands fitting snapshots and omits library references", () => {
   const items = addStockpileFitting([], fitting);
-  items[0].quantity = 2;
+  items[0].minQuantity = 2;
+  items[0].maxQuantity = 2;
   const request = createPlannerSimulationRequest({
     stockpiles: [
       {
@@ -125,9 +136,9 @@ void test("the actual simulator request expands fitting snapshots and omits libr
   assert.deepEqual(
     request?.stockpiles[0].items,
     [
-      { typeId: 100, quantity: 2, me: 0, te: 0, fromCompression: false },
-      { typeId: 200, quantity: 4, me: 0, te: 0, fromCompression: false },
-      { typeId: 300, quantity: 100, me: 0, te: 0, fromCompression: false },
+      { typeId: 100, minQuantity: 2, maxQuantity: 2, me: 0, te: 0, fromCompression: false },
+      { typeId: 200, minQuantity: 4, maxQuantity: 4, me: 0, te: 0, fromCompression: false },
+      { typeId: 300, minQuantity: 100, maxQuantity: 100, me: 0, te: 0, fromCompression: false },
     ],
   );
   assert.equal(JSON.stringify(request).includes(fitting.id), false);
@@ -135,7 +146,8 @@ void test("the actual simulator request expands fitting snapshots and omits libr
 
 void test("replacing a fitting with its copied expanded types never doubles demand", () => {
   const original = addStockpileFitting([], fitting);
-  original[0].quantity = 3;
+  original[0].minQuantity = 3;
+  original[0].maxQuantity = 3;
   const expected = expandStockpileItems(original);
   const copied = expected.map((item) => ({ ...item, name: `Type ${item.typeId}` }));
   const replaced = reconcileStockpilePaste(original, copied, "replace");
@@ -156,5 +168,6 @@ void test("adding a pasted normal hull keeps the fitting snapshot separate", () 
   assert.equal(added.length, 2);
   assert.equal(added[0].fitting?.id, fitting.id);
   assert.equal(added[1].fitting, undefined);
-  assert.equal(added[1].quantity, 4);
+  assert.equal(added[1].minQuantity, 4);
+  assert.equal(added[1].maxQuantity, 4);
 });

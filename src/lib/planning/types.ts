@@ -11,6 +11,16 @@ export interface PlanBuildItem {
   fromCompression: boolean;
 }
 
+/** Quantity bounds configured for one item in a stockpile. */
+export interface PlanStockpileItem {
+  typeId: number;
+  minQuantity: number;
+  maxQuantity: number;
+  me: number;
+  te: number;
+  fromCompression: boolean;
+}
+
 export interface PlanStockpileLocations {
   stock: number;
   manufacturing: number;
@@ -30,7 +40,7 @@ export interface PlanStockpile {
   locations: PlanStockpileLocations;
   groupAssignments?: Partial<Record<ProductionGroupKey, number>>;
   reprocessingEfficiencies?: Record<string, number>;
-  items: PlanBuildItem[];
+  items: PlanStockpileItem[];
 }
 
 export interface PlanFacilityProfile {
@@ -52,9 +62,15 @@ export interface ClientBuildItem extends BuildItem {
   fitting?: StockpileFittingSnapshot;
 }
 
+/** Client-side stockpile item with its quantity range and localized display metadata. */
+export interface ClientStockpileItem extends Omit<ClientBuildItem, "quantity"> {
+  minQuantity: number;
+  maxQuantity: number;
+}
+
 export interface ClientPlanStockpile extends Omit<PlanStockpile, "items"> {
   isActive?: boolean;
-  items: ClientBuildItem[];
+  items: ClientStockpileItem[];
 }
 
 export type StockOwnerType = "character" | "corporation";

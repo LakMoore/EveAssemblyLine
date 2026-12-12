@@ -3,7 +3,17 @@ export type PasteListMode = "add" | "replace" | "subtract";
 export type PasteListQuantityItem = {
   typeId: number;
   quantity?: number;
+  minQuantity?: number;
+  maxQuantity?: number;
 };
+
+function quantityRange(item: PasteListQuantityItem) {
+  const quantity = item.quantity ?? 0;
+  return {
+    minQuantity: item.minQuantity ?? quantity,
+    maxQuantity: item.maxQuantity ?? quantity,
+  };
+}
 
 /** Reconciles result rows with existing rows without reusing duplicate type metadata. */
 export function reconcilePasteListItems<
@@ -19,9 +29,24 @@ export function reconcilePasteListItems<
 
   return resultItems.map((item) => {
     const existing = existingItemsByTypeId.get(item.typeId)?.shift();
-    return existing
-      ? { ...existing, quantity: item.quantity ?? existing.quantity }
-      : createItem(item);
+    if (!existing) return createItem(item);
+    if (
+      existing.minQuantity !== undefined
+      || existing.maxQuantity !== undefined
+      || item.minQuantity !== undefined
+      || item.maxQuantity !== undefined
+    ) {
+      const existingRange = quantityRange(existing);
+      const importedMin = item.minQuantity ?? item.quantity;
+      const importedMax = item.maxQuantity ?? item.quantity;
+      return {
+        ...existing,
+        minQuantity: importedMin ?? existingRange.minQuantity,
+        maxQuantity: importedMax ?? existingRange.maxQuantity,
+        ...(existing.quantity === undefined ? {} : { quantity: undefined }),
+      };
+    }
+    return { ...existing, quantity: item.quantity ?? existing.quantity };
   });
 }
 
@@ -42,15 +67,40 @@ export function applyPasteListMode<T extends PasteListQuantityItem>(
     }
 
     const existing = merged[existingIndex];
-    const currentQuantity = existing.quantity ?? 0;
-    const importedQuantity = item.quantity ?? 0;
-    merged[existingIndex] = {
-      ...existing,
-      quantity:
+    const currentRange = quantityRange(existing);
+    const importedRange = quantityRange(item);
+    if (
+      existing.minQuantity !== undefined
+      || existing.maxQuantity !== undefined
+      || item.minQuantity !== undefined
+      || item.maxQuantity !== undefined
+    ) {
+      const minQuantity =
         mode === "subtract"
-          ? Math.max(0, currentQuantity - importedQuantity)
-          : currentQuantity + importedQuantity,
-    };
+          ? Math.max(0, currentRange.minQuantity - importedRange.minQuantity)
+          : currentRange.minQuantity + importedRange.minQuantity;
+      const maxQuantity =
+        mode === "subtract"
+          ? Math.max(0, currentRange.maxQuantity - importedRange.maxQuantity)
+          : currentRange.maxQuantity + importedRange.maxQuantity;
+      merged[existingIndex] = {
+        ...existing,
+        minQuantity,
+        maxQuantity,
+        ...(existing.quantity === undefined ? {} : { quantity: undefined }),
+      };
+    }
+    else {
+      const currentQuantity = existing.quantity ?? 0;
+      const importedQuantity = item.quantity ?? 0;
+      merged[existingIndex] = {
+        ...existing,
+        quantity:
+          mode === "subtract"
+            ? Math.max(0, currentQuantity - importedQuantity)
+            : currentQuantity + importedQuantity,
+      };
+    }
   }
   return merged;
 }

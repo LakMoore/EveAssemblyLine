@@ -264,13 +264,16 @@ export function createPlannerSimulationRequest(
     language: input.language,
     stockpiles: populatedStockpiles.map((stockpile) => ({
       ...stockpile,
-      items: stockpile.items.map(({ typeId, quantity, me, te, fromCompression }) => ({
-        typeId,
-        quantity,
-        me,
-        te,
-        fromCompression,
-      })),
+      items: stockpile.items.map(
+        ({ typeId, minQuantity, maxQuantity, me, te, fromCompression }) => ({
+          typeId,
+          minQuantity,
+          maxQuantity,
+          me,
+          te,
+          fromCompression,
+        }),
+      ),
     })),
     facilityProfiles: sharedLocationOptions.flatMap((location) => {
       if (location.systemId === undefined || !usedLocationIds.has(location.locationId)) return [];

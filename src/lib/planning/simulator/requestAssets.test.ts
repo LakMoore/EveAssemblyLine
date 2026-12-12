@@ -62,7 +62,8 @@ void test("keeps SDE stations and their systems in anonymous simulator facility 
           {
             typeId: 34,
             name: "Tritanium",
-            quantity: 1,
+            minQuantity: 1,
+            maxQuantity: 1,
             me: 0,
             te: 0,
             categoryName: "Minerals",
@@ -343,7 +344,8 @@ void test("includes corporation sell orders in the simulator request assets", ()
           {
             typeId: 34,
             name: "Tritanium",
-            quantity: 1,
+            minQuantity: 1,
+            maxQuantity: 1,
             me: 0,
             te: 0,
             fromCompression: false,

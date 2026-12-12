@@ -1032,9 +1032,15 @@ Components:
     - Corporation asset, jobs, and market-order status where the character is eligible.
   - Last updated timestamps.
   - Next refresh allowed, if available.
-- **BuildListEditor**:
+- **StockpileItemsEditor**:
   - Item search autocomplete using `/api/reference/types`.
-  - Adding/removing items (stores `typeId + quantity`).
+  - Each stockpile item stores `typeId`, `minQuantity`, and `maxQuantity`; legacy single
+    quantities migrate to equal bounds.
+  - Require `minQuantity <= maxQuantity`. The difference defines the refill stock unit; equal
+    bounds use a stock unit of one.
+  - Refill only when eligible available stock is below the minimum, adding the smallest whole
+    stock-unit multiple that reaches the minimum. The simulator applies this against its shared
+    location-aware allocation before expanding production demand.
 - **LocationDetails**:
   - Manufacturing location (system/station via `/api/reference/locations`).
   - Reactions location.
@@ -1056,8 +1062,9 @@ Components:
 1. User, optionally, logs in via EVE SSO and attaches one or more characters to a collection.
 2. The callback records corporation roles; there is no separate corp-auth step.
 3. User refreshes collection state through the state workflow. Refresh includes all characters in the active collection and eligible corporation state.
-4. User defines build list:
-   - Uses item search to add items (`typeId`, quantity).
+4. User defines each stockpile's target quantities:
+   - Uses item search to add items (`typeId`, minimum quantity, maximum quantity).
+   - One-number imports set both bounds to the same value.
 5. User selects locations:
    - Manufacturing, reactions, market.
    - Optional structures and rigs.

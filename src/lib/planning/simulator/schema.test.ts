@@ -201,6 +201,56 @@ void test("rejects fractional build quantities", () => {
   assert.equal(simulatorRequestSchema.safeParse(input).success, false);
 });
 
+void test("normalizes legacy quantities and validates stockpile ranges", () => {
+  const legacy = parseSimulatorRequest(request()).stockpiles[0].items[0];
+  assert.equal(legacy.minQuantity, 1);
+  assert.equal(legacy.maxQuantity, 1);
+
+  const ranged = {
+    ...request(),
+    stockpiles: [
+      {
+        ...request().stockpiles[0],
+        items: [
+          {
+            typeId: 587,
+            minQuantity: 10,
+            maxQuantity: 12,
+            me: 0,
+            te: 0,
+            fromCompression: false,
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(simulatorRequestSchema.safeParse(ranged).success, true);
+  assert.equal(
+    simulatorRequestSchema.safeParse({
+      ...ranged,
+      stockpiles: [
+        {
+          ...ranged.stockpiles[0],
+          items: [{ ...ranged.stockpiles[0].items[0], minQuantity: 13 }],
+        },
+      ],
+    }).success,
+    false,
+  );
+  assert.equal(
+    simulatorRequestSchema.safeParse({
+      ...ranged,
+      stockpiles: [
+        {
+          ...ranged.stockpiles[0],
+          items: [{ ...ranged.stockpiles[0].items[0], maxQuantity: undefined }],
+        },
+      ],
+    }).success,
+    false,
+  );
+});
+
 void test("rejects conflicting build and buy policies", () => {
   const input = request();
   input.settings.buildBlacklist = [34];

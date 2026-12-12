@@ -16,10 +16,31 @@ const typeMetadataRequestSchema = z.object({
 const itemNameRequestSchema = z.object({
   language: z.string().optional(),
   items: z.array(
-    z.object({
-      name: z.string().optional(),
-      quantity: z.number().optional(),
-    }),
+    z
+      .object({
+        name: z.string().optional(),
+        quantity: z.number().optional(),
+        minQuantity: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+        maxQuantity: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+      })
+      .superRefine((item, context) => {
+        if ((item.minQuantity === undefined) !== (item.maxQuantity === undefined)) {
+          context.addIssue({
+            code: "custom",
+            message: "Both minimum and maximum quantities are required for a stock range.",
+          });
+        }
+        else if (
+          item.minQuantity !== undefined
+          && item.maxQuantity !== undefined
+          && item.minQuantity > item.maxQuantity
+        ) {
+          context.addIssue({
+            code: "custom",
+            message: "Minimum quantity must not exceed maximum quantity.",
+          });
+        }
+      }),
   ),
 });
 
@@ -165,7 +186,8 @@ export async function POST(request: Request) {
       const name = item.name?.trim() ?? "";
       const quantity = item.quantity;
       const match = byName.get(name.toLocaleLowerCase(language));
-      const validQuantity = quantity === undefined || (Number.isInteger(quantity) && quantity >= 0);
+      const validQuantity =
+        quantity === undefined || (Number.isSafeInteger(quantity) && quantity >= 0);
       if (!match || !validQuantity) {
         return {
           name,
@@ -173,7 +195,13 @@ export async function POST(request: Request) {
           error: !match ? "Item name was not found." : "Quantity must be zero or greater.",
         };
       }
-      return { ...match, quantity: quantity ?? 1 };
+      return {
+        ...match,
+        quantity: quantity ?? 1,
+        ...(item.minQuantity !== undefined && item.maxQuantity !== undefined
+          ? { minQuantity: item.minQuantity, maxQuantity: item.maxQuantity }
+          : {}),
+      };
     });
     return NextResponse.json({ items: resolved });
   }

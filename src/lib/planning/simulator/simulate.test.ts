@@ -60,7 +60,16 @@ void test("browser request fingerprint matches the simulator input hash", async 
           copying: 50,
           invention: 60,
         },
-        items: [{ typeId: 34, quantity: 100, me: 0, te: 0, fromCompression: false }],
+        items: [
+          {
+            typeId: 34,
+            minQuantity: 100,
+            maxQuantity: 100,
+            me: 0,
+            te: 0,
+            fromCompression: false,
+          },
+        ],
       },
     ],
     settings: { includeCorporationAssets: true, buildBlacklist: [], buyBlacklist: [] },
@@ -74,7 +83,13 @@ void test("browser request fingerprint matches the simulator input hash", async 
     stockpiles: [
       {
         ...request.stockpiles[0],
-        items: [{ ...request.stockpiles[0].items[0], quantity: 101 }],
+        items: [
+          {
+            ...request.stockpiles[0].items[0],
+            minQuantity: 101,
+            maxQuantity: 101,
+          },
+        ],
       },
     ],
   };

@@ -159,13 +159,42 @@ const categorizedIndustrySchema = categorizedItemSchema.extend({
   installedRuns: nonNegativeInteger.optional(),
 });
 
-const buildItemSchema = z.object({
-  typeId: positiveSafeInteger,
-  quantity: positiveSafeInteger,
-  me: percentage.max(10),
-  te: percentage.max(20),
-  fromCompression: z.boolean(),
-});
+const buildItemSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const item = value as Record<string, unknown>;
+    if (
+      !Object.hasOwn(item, "minQuantity")
+      && !Object.hasOwn(item, "maxQuantity")
+      && Object.hasOwn(item, "quantity")
+    ) {
+      return {
+        ...item,
+        minQuantity: item.quantity,
+        maxQuantity: item.quantity,
+      };
+    }
+    return value;
+  },
+  z
+    .object({
+      typeId: positiveSafeInteger,
+      minQuantity: positiveSafeInteger,
+      maxQuantity: positiveSafeInteger,
+      me: percentage.max(10),
+      te: percentage.max(20),
+      fromCompression: z.boolean(),
+    })
+    .superRefine((item, context) => {
+      if (item.minQuantity > item.maxQuantity) {
+        context.addIssue({
+          code: "custom",
+          path: ["maxQuantity"],
+          message: "Minimum quantity must not exceed maximum quantity.",
+        });
+      }
+    }),
+);
 
 const locationsSchema = z.object({
   stock: plannerLocationId,

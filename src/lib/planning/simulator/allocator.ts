@@ -194,6 +194,31 @@ export class SimulationAllocator {
     return quantity - remaining;
   }
 
+  /** Previews the exact sell-order-first supply considered for direct stockpile demand. */
+  previewStockpileSupply(typeId: number, quantity: number, destinationLocationId: number): number {
+    if (quantity <= 0) return 0;
+    const sellOrderLots = (this.itemLotsByTypeId.get(typeId) ?? [])
+      .filter(
+        (lot) =>
+          lot.source === "market-order"
+          && lot.horizon === "now"
+          && lot.locationId === destinationLocationId,
+      )
+      .slice()
+      .sort((left, right) => left.lotId.localeCompare(right.lotId));
+    let remaining = quantity;
+    for (const lot of sellOrderLots) {
+      if (remaining <= 0) break;
+      const available = this.previewItemQuantityByLotId.get(lot.lotId) ?? 0;
+      const claimed = Math.min(remaining, available);
+      this.previewItemQuantityByLotId.set(lot.lotId, available - claimed);
+      remaining -= claimed;
+    }
+    return (
+      quantity - remaining + this.previewOrdinarySupply(typeId, remaining, destinationLocationId)
+    );
+  }
+
   /** Caches immutable route eligibility; shared preview quantities only decrease during prepass. */
   private previewItemCursor(typeId: number, destinationLocationId: number): ItemPreviewCursor {
     let cursorsByLocation = this.previewItemCursors.get(typeId);

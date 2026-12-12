@@ -17,6 +17,7 @@ import { NoPrefetchLink } from "@/components/NoPrefetchLink";
 import type {
   ClientBuildItem,
   ClientPlanStockpile,
+  ClientStockpileItem,
   PlanHaulExclusion,
   PlanStockpileLocations,
   PlanStockItem,
@@ -49,6 +50,10 @@ import type {
 } from "@/lib/planning/simulator/requestFingerprint.worker";
 import { loadBuildList } from "@/lib/planning/buildListStore";
 import { stockpileFittingSnapshotSchema } from "@/lib/planning/stockpileFittings";
+import {
+  normalizeStockpileItemQuantities,
+  normalizeStockpileQuantityRange,
+} from "@/lib/planning/stockpileItems";
 import EveAuthorizationWarning from "@/components/EveAuthorizationWarning";
 import {
   loadPlannerStockpiles,
@@ -453,10 +458,10 @@ function ScrollTopButton({
   );
 }
 
-async function localizeItems(
-  buildItems: ClientBuildItem[],
+async function localizeItems<T extends ClientBuildItem | ClientStockpileItem>(
+  buildItems: T[],
   targetLanguage: SdeLanguage,
-): Promise<ClientBuildItem[]> {
+): Promise<T[]> {
   try {
     const metadata = await fetchTypeMetadata(
       buildItems.map((item) => item.typeId),
@@ -495,7 +500,7 @@ function stockpileLocationsFromPlannerLocations(
 
 function createPlannerStockpile(
   locations: PlannerLocations,
-  items: ClientBuildItem[] = [],
+  items: Array<ClientBuildItem | ClientStockpileItem> = [],
   name = "New stock destination",
 ): ClientPlanStockpile {
   return {
@@ -503,7 +508,13 @@ function createPlannerStockpile(
     name,
     isActive: true,
     locations: stockpileLocationsFromPlannerLocations(locations),
-    items: items.map((item) => ({ ...item, isIncluded: item.isIncluded !== false })),
+    items: items.map((item) => {
+      const normalizedItem = normalizeStockpileItemQuantities(item);
+      if (!normalizedItem) {
+        throw new Error(`Invalid stockpile quantity range for ${item.name}.`);
+      }
+      return { ...normalizedItem, isIncluded: item.isIncluded !== false };
+    }),
   };
 }
 
@@ -520,28 +531,32 @@ function isImportedPlan(value: unknown): value is {
   if (!Array.isArray(stockpiles) || stockpiles.length === 0) return false;
   return stockpiles.every((stockpile) => {
     if (!stockpile || typeof stockpile !== "object") return false;
-    const candidate = stockpile as Partial<ClientPlanStockpile>;
+    const candidate = stockpile as Record<string, unknown>;
     return (
       typeof candidate.id === "string"
       && typeof candidate.name === "string"
       && (candidate.isActive === undefined || typeof candidate.isActive === "boolean")
       && Array.isArray(candidate.items)
-      && candidate.items.every(
-        (item) =>
-          Number.isInteger(item.typeId)
-          && Number.isFinite(item.quantity)
-          && item.quantity > 0
+      && (candidate.items as unknown[]).every((value: unknown) => {
+        if (!value || typeof value !== "object") return false;
+        const item = value as Record<string, unknown>;
+        return (
+          Number.isSafeInteger(item.typeId)
+          && normalizeStockpileQuantityRange(item) !== null
           && typeof item.name === "string"
           && (
             item.fitting === undefined
             || (
               stockpileFittingSnapshotSchema.safeParse(item.fitting).success
-              && item.fitting.shipTypeId === item.typeId
+              && (item.fitting as { shipTypeId?: unknown }).shipTypeId === item.typeId
             )
           )
-          && (item.isIncluded === undefined || typeof item.isIncluded === "boolean"),
-      )
+          && (item.isIncluded === undefined || typeof item.isIncluded === "boolean")
+        );
+      })
       && candidate.locations !== undefined
+      && typeof candidate.locations === "object"
+      && candidate.locations !== null
       && Object
         .values(candidate.locations)
         .every((locationId) => Number.isSafeInteger(locationId) && Number(locationId) > 0)
@@ -882,7 +897,12 @@ function Planner() {
         if (nextExcludedLocationIds.length !== loadedExcludedLocationIds.length) {
           void saveExcludedLocationIds(nextExcludedLocationIds);
         }
-        setItems(loadedStockpiles[0]?.items ?? []);
+        setItems(
+          loadedStockpiles[0]?.items.map(({ minQuantity, maxQuantity, ...item }) => ({
+            ...item,
+            quantity: minQuantity,
+          })) ?? [],
+        );
         setStockpiles(loadedStockpiles);
         // Efficiencies can wait on facilities, so they fill in after stockpiles render.
         void refreshPlannerStockpileEfficiencies(language, loadedStockpiles).then(
@@ -1437,8 +1457,20 @@ function Planner() {
       if (!isImportedPlan(parsed)) {
         throw new Error("The file does not contain valid plan stockpiles.");
       }
-      const importedStockpiles = parsed.stockpiles ?? parsed.buckets;
-      if (!importedStockpiles) throw new Error("The file does not contain valid plan stockpiles.");
+      const rawImportedStockpiles = parsed.stockpiles ?? parsed.buckets;
+      if (!rawImportedStockpiles) {
+        throw new Error("The file does not contain valid plan stockpiles.");
+      }
+      const importedStockpiles = rawImportedStockpiles.map((stockpile) => ({
+        ...stockpile,
+        items: stockpile.items.map((item) => {
+          const normalizedItem = normalizeStockpileItemQuantities(item);
+          if (!normalizedItem) {
+            throw new Error(`Invalid stockpile quantity range for ${item.name}.`);
+          }
+          return normalizedItem;
+        }),
+      }));
       const locationAliases = await loadStructureLocationAliases();
       const reconciledStockpiles = migrateStockpileLocationIds(importedStockpiles, locationAliases);
       const localizedStockpiles = await Promise.all(
@@ -2664,8 +2696,14 @@ function PlannerStockpileSummary({
             </div>
             <p className="text-sm text-muted-foreground">
               {stockpile.items.length.toLocaleString()} item types,{" "}
-              {stockpile.items.reduce((total, item) => total + item.quantity, 0).toLocaleString()}{" "}
-              units
+              {stockpile.items
+                .reduce((total, item) => total + item.minQuantity, 0)
+                .toLocaleString()}{" "}
+              min /{" "}
+              {stockpile.items
+                .reduce((total, item) => total + item.maxQuantity, 0)
+                .toLocaleString()}{" "}
+              max units
             </p>
           </div>
         </div>

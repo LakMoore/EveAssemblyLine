@@ -29,3 +29,13 @@ void test("keeps parsing the existing one-item-per-line format", () => {
     ],
   );
 });
+
+void test("parses stockpile min-max values without changing game-export TSV parsing", () => {
+  assert.deepEqual(
+    parsePasteList("Raven\t10-12\nVargur\t4"),
+    [
+      { name: "Raven", minQuantity: 10, maxQuantity: 12 },
+      { name: "Vargur", quantity: 4 },
+    ],
+  );
+});

@@ -1,8 +1,8 @@
 import type {
-  PlanBuildItem,
   PlanFacilityProfile,
   IndustryJobStatus,
   PlanStockpile,
+  PlanStockpileItem,
   StockItem,
   StockOwnerType,
 } from "@/lib/planning/types";
@@ -193,7 +193,7 @@ export interface SimulationHaulExclusion {
 /** Request accepted by the versioned simulator endpoint. */
 export interface SimulationRequestV1 {
   language?: SdeLanguage;
-  stockpiles: Array<Omit<PlanStockpile, "items"> & { items: PlanBuildItem[] }>;
+  stockpiles: Array<Omit<PlanStockpile, "items"> & { items: PlanStockpileItem[] }>;
   assets?: SimulationAsset[] | CategorizedSimulationAssets;
   reprocessingEfficiencies?: Record<string, number>;
   facilityTimeMultipliers?: { manufacturing: number; reactions: number };

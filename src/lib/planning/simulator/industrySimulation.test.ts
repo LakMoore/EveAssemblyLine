@@ -218,6 +218,7 @@ void test("declares an exact SDE-backed manufacturing job without inventing avai
       },
     ],
   });
+
   const activeOutputInventory = normalizeSimulatorInventory(activeOutputRequest, context);
   const activeOutputResult = simulateIndustryDemand(
     activeOutputRequest,
@@ -245,6 +246,61 @@ void test("declares an exact SDE-backed manufacturing job without inventing avai
       },
     ],
   );
+});
+
+void test("uses current stock and stock-unit multiples for minimum stockpile demand", async () => {
+  const stockpile = {
+    id: "minimum-stock",
+    name: "Minimum stock",
+    locations: {
+      stock: 10,
+      manufacturing: 20,
+      reactions: 30,
+      reprocessing: 40,
+      copying: 50,
+      invention: 60,
+    },
+    items: [
+      {
+        typeId: 34,
+        minQuantity: 10,
+        maxQuantity: 12,
+        me: 0,
+        te: 0,
+        fromCompression: false,
+      },
+    ],
+  };
+  const baseRequest = {
+    stockpiles: [stockpile],
+    settings: {
+      includeCorporationAssets: true,
+      buildBlacklist: [],
+      buyBlacklist: [],
+    },
+    simulation: { version: 1 },
+  };
+  for (const [currentQuantity, expectedDemand] of [
+    [0, 10],
+    [7, 4],
+    [9, 2],
+    [10, 0],
+    [11, 0],
+  ]) {
+    const request = parseSimulatorRequest({
+      ...baseRequest,
+      assets:
+        currentQuantity === 0
+          ? []
+          : [{ typeId: 34, quantity: currentQuantity, locationId: 10, rootLocationId: 10 }],
+    });
+    const result = await simulateIndustry(request);
+    assert.equal(
+      result.lists.materialsToBuy.find((item) => item.typeId === 34)?.quantity ?? 0,
+      expectedDemand,
+      `current quantity ${currentQuantity}`,
+    );
+  }
 });
 
 void test("uses fallback blueprint ME and TE and schedules the modeled manufacturing job", async () => {
@@ -1608,7 +1664,8 @@ void test("rounds invention output to the whole copies needed for demand", async
 
   for (const requiredOutputRuns of [4, 10, 40]) {
     const demandRequest = structuredClone(request);
-    demandRequest.stockpiles[0].items[0].quantity = requiredOutputRuns;
+    demandRequest.stockpiles[0].items[0].minQuantity = requiredOutputRuns;
+    demandRequest.stockpiles[0].items[0].maxQuantity = requiredOutputRuns;
     const result = await simulateIndustry(demandRequest);
     const inventionJob = result.lists.inventionJobs.find(
       (job) => job.sourceBlueprintTypeId === 11620,

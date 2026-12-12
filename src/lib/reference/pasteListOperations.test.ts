@@ -59,3 +59,14 @@ void test("preserves metadata for duplicate type rows one at a time", () => {
     ],
   );
 });
+
+void test("adds a legacy quantity to both bounds of an existing stockpile item", () => {
+  assert.deepEqual(
+    applyPasteListMode(
+      [{ typeId: 1, minQuantity: 10, maxQuantity: 12 }],
+      [{ typeId: 1, quantity: 2 }],
+      "add",
+    ),
+    [{ typeId: 1, minQuantity: 12, maxQuantity: 14 }],
+  );
+});

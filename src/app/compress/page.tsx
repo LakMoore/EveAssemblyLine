@@ -34,7 +34,7 @@ import {
   loadPlannerStockpiles,
   savePlannerStockpiles,
 } from "@/lib/planning/plannerStockpilesStore";
-import type { ClientBuildItem, ClientPlanStockpile } from "@/lib/planning/types";
+import type { ClientPlanStockpile, ClientStockpileItem } from "@/lib/planning/types";
 import { refreshPlannerStockpileEfficiencies } from "@/lib/planning/reprocessingClient";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -649,11 +649,12 @@ function Results({
           && stockpile.locations.stock === locationId
           && stockpile.locations.reprocessing === locationId,
       );
-      const compressedItems: ClientBuildItem[] = reprocessablePurchases.map((item) => ({
+      const compressedItems: ClientStockpileItem[] = reprocessablePurchases.map((item) => ({
         name: item.name,
         categoryName: "Unknown",
         typeId: item.typeId,
-        quantity: item.quantity,
+        minQuantity: item.quantity,
+        maxQuantity: item.quantity,
         me: 0,
         te: 0,
         fromCompression: true,
@@ -962,13 +963,16 @@ function Results({
 }
 
 function mergeCompressedPlanItems(
-  existingItems: ClientBuildItem[],
-  additions: ClientBuildItem[],
-): ClientBuildItem[] {
+  existingItems: ClientStockpileItem[],
+  additions: ClientStockpileItem[],
+): ClientStockpileItem[] {
   const merged = existingItems.map((item) => ({ ...item }));
   for (const addition of additions) {
     const existing = merged.find((item) => item.typeId === addition.typeId && item.fromCompression);
-    if (existing) existing.quantity += addition.quantity;
+    if (existing) {
+      existing.minQuantity += addition.minQuantity;
+      existing.maxQuantity += addition.maxQuantity;
+    }
     else merged.push(addition);
   }
   return merged;
