@@ -43,6 +43,7 @@ import {
 import {
   assignPlannerLocationIds,
   loadStructures,
+  reconcileStoredStructureIdentities,
   saveStructures,
 } from "@/lib/planning/structureStore";
 import {
@@ -252,18 +253,21 @@ export default function LocationsPage() {
     if (!esiConnected) return;
     let cancelled = false;
     let loadRevision = 0;
+    function isLoadCancelled(revision: number) {
+      return cancelled || revision !== loadRevision;
+    }
 
     async function loadEsiStructures() {
       const revision = ++loadRevision;
       try {
         const data = await loadClientAssets(language);
-        if (cancelled || revision !== loadRevision) return;
+        if (isLoadCancelled(revision)) return;
         const facilities = data.facilities ?? [];
         setFacilities(facilities);
         const facilitiesByLocationId = new Map(
           facilities.map((facility) => [facility.id, facility]),
         );
-        const locations = groupClientAssetsByLocation(filterClientAssetsForPlanning(data))
+        const esiLocations = groupClientAssetsByLocation(filterClientAssetsForPlanning(data))
           .filter(
             (
               location,
@@ -322,7 +326,30 @@ export default function LocationsPage() {
               },
             };
           });
-        setEsiStructures(locations);
+        setEsiStructures(esiLocations);
+        try {
+          const known = await loadStructures();
+          const reconciliation = await reconcileStoredStructureIdentities(
+            esiLocations.map((location) => ({
+              structureId: location.structureId,
+              name: location.name,
+              systemId: location.systemId,
+              systemName: location.systemName,
+              type: location.type,
+            })),
+            known,
+          );
+          if (isLoadCancelled(revision)) return;
+          if (reconciliation.locationIdMap.size > 0) {
+            setLocations((current) => ({
+              ...current,
+              structures: reconciliation.structures,
+            }));
+          }
+        }
+        catch (error) {
+          console.error("Could not reconcile local structures with cached ESI structures.", error);
+        }
       }
       catch {
         if (!cancelled && revision === loadRevision) setEsiStructures([]);

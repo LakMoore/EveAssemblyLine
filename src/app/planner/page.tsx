@@ -54,8 +54,16 @@ import {
   loadPlannerStockpiles,
   savePlannerStockpiles,
 } from "@/lib/planning/plannerStockpilesStore";
-import { loadStructures } from "@/lib/planning/structureStore";
+import {
+  loadStructureLocationAliases,
+  loadStructures,
+  reconcileStoredStructureIdentities,
+} from "@/lib/planning/structureStore";
 import { isKnownStructureLocation, loadStockRecords } from "@/lib/planning/stockStore";
+import {
+  migrateExcludedLocationIds,
+  migrateStockpileLocationIds,
+} from "@/lib/planning/structureReconciliation";
 import { facilitySettingsKey, facilitySettingsName } from "@/lib/planning/facilities";
 import { formatLocationName } from "@/lib/reference/locationName";
 import {
@@ -925,10 +933,11 @@ function Planner() {
       setAreLocationOptionsLoaded(false);
       setAreLocalLocationOptionsLoaded(false);
       setLocationOptionsLoadError(null);
-      const [storedLocations, stockRecords] = await Promise.all([
+      const [initialStoredLocations, stockRecords] = await Promise.all([
         loadPlannerLocations(),
         loadStockRecords(),
       ]);
+      let storedLocations = initialStoredLocations;
       if (isLocationLoadCancelled(revision)) return;
       // Manual nominations remain selectable without an authenticated asset snapshot.
       const manualLocations: StockLocationOption[] = stockRecords.flatMap((record) => {
@@ -962,6 +971,33 @@ function Planner() {
       const assetLocations = data
         ? groupClientAssetsByLocation(filterClientAssetsForPlanning(data))
         : [];
+      let reconciledKnownStructures = knownStructures;
+      if (data) {
+        try {
+          const reconciliation = await reconcileStoredStructureIdentities(
+            assetLocations
+              .filter((location) => location.locationType === "structure")
+              .map((location) => ({
+                structureId: location.locationId,
+                name: location.name,
+                systemId: location.systemId,
+                systemName: location.systemName,
+              })),
+            await loadStructures(),
+          );
+          reconciledKnownStructures = reconciliation.structures;
+          if (isLocationLoadCancelled(revision)) return;
+          if (reconciliation.locationIdMap.size > 0) {
+            setKnownStructures(reconciledKnownStructures);
+          }
+          const locationAliases = await loadStructureLocationAliases();
+          setStockpiles((current) => migrateStockpileLocationIds(current, locationAliases));
+          storedLocations = (await loadPlannerLocations()) ?? storedLocations;
+        }
+        catch (error) {
+          console.error("Could not reconcile local structures with cached ESI structures.", error);
+        }
+      }
       setCachedAssetLocations([
         ...stations,
         ...assetLocations
@@ -977,7 +1013,7 @@ function Planner() {
         ...manualLocations,
       ]);
       const localStructuresByFacilityKey = new Map(
-        knownStructures.flatMap((structure) =>
+        reconciledKnownStructures.flatMap((structure) =>
           structure.plannerLocationId === undefined
             ? []
             : [
@@ -1403,8 +1439,10 @@ function Planner() {
       }
       const importedStockpiles = parsed.stockpiles ?? parsed.buckets;
       if (!importedStockpiles) throw new Error("The file does not contain valid plan stockpiles.");
+      const locationAliases = await loadStructureLocationAliases();
+      const reconciledStockpiles = migrateStockpileLocationIds(importedStockpiles, locationAliases);
       const localizedStockpiles = await Promise.all(
-        importedStockpiles.map(async (stockpile) => ({
+        reconciledStockpiles.map(async (stockpile) => ({
           ...stockpile,
           items: await localizeItems(stockpile.items, language),
         })),
@@ -1424,10 +1462,13 @@ function Planner() {
       if (
         Array.isArray(parsed.excludedLocationIds)
         && parsed.excludedLocationIds.every(
-          (locationId) => Number.isSafeInteger(locationId) && locationId > 0,
+          (locationId) => Number.isSafeInteger(locationId) && locationId !== 0,
         )
       ) {
-        const importedExcludedLocationIds = parsed.excludedLocationIds as number[];
+        const importedExcludedLocationIds = migrateExcludedLocationIds(
+          parsed.excludedLocationIds as number[],
+          locationAliases,
+        );
         setExcludedLocationIds(importedExcludedLocationIds);
         await saveExcludedLocationIds(importedExcludedLocationIds);
       }
