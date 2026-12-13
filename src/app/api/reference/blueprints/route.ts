@@ -28,7 +28,7 @@ function blueprintMarketGroupId(
   blueprint: BlueprintsRecord,
   types: ReadonlyMap<number, TypesRecord>,
 ): number | undefined {
-  const blueprintGroupId = types.get(blueprint.blueprintTypeID)?.marketGroupID;
+  const blueprintGroupId = types.get(blueprint._key)?.marketGroupID;
   if (blueprintGroupId !== undefined) return blueprintGroupId;
   const products = [
     ...(blueprint.activities.manufacturing?.products ?? []),
@@ -119,7 +119,7 @@ export async function GET(request: Request) {
       }>
     >();
     for (const blueprint of blueprints.byBlueprintId.values()) {
-      const type = types.get(blueprint.blueprintTypeID);
+      const type = types.get(blueprint._key);
       const marketGroupId = blueprintMarketGroupId(blueprint, types);
       const isResearchEquipment = isResearchEquipmentGroup(marketGroupId, marketGroups);
       const marketPath = marketGroupPath(marketGroupId, marketGroups, language);
@@ -127,8 +127,8 @@ export async function GET(request: Request) {
       const groupName = productGroupName ? `${marketPath} / ${productGroupName}` : marketPath;
       const items = grouped.get(groupName) ?? [];
       items.push({
-        typeId: blueprint.blueprintTypeID,
-        name: type?.name[language] ?? type?.name.en ?? `Type ${blueprint.blueprintTypeID}`,
+        typeId: blueprint._key,
+        name: type?.name[language] ?? type?.name.en ?? `Type ${blueprint._key}`,
         techCategory: blueprintTechCategory(blueprint, type, isResearchEquipment),
         ...(isResearchEquipment ? { imageVariation: "relic" as const } : {}),
       });

@@ -68,7 +68,8 @@ function isPublishedType(record: unknown) {
 
 function isPublishedBlueprint(record: unknown, publishedTypeIds: ReadonlySet<number>) {
   if (!record || typeof record !== "object" || Array.isArray(record)) return false;
-  const blueprintTypeId = (record as { blueprintTypeID?: unknown }).blueprintTypeID;
+  const blueprint = record as { _key?: unknown; blueprintTypeID?: unknown };
+  const blueprintTypeId = blueprint._key ?? blueprint.blueprintTypeID;
   return typeof blueprintTypeId === "number" && publishedTypeIds.has(blueprintTypeId);
 }
 

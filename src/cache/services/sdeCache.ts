@@ -281,7 +281,9 @@ export async function getBlueprintById(typeId: number): Promise<BlueprintsRecord
   );
 }
 
-export async function getBlueprintsByInventionProductId(typeId: number) {
+export async function getBlueprintsByInventionProductId(
+  typeId: number,
+): Promise<BlueprintsRecord[]> {
   return (
     (await getDerivedMapValue(
       "byInventionProduct",

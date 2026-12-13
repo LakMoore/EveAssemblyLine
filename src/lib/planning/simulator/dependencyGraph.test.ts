@@ -11,7 +11,6 @@ function blueprint(
 ): BlueprintsRecord {
   return {
     _key: blueprintTypeId,
-    blueprintTypeID: blueprintTypeId,
     maxProductionLimit: 10,
     activities: {
       manufacturing: {
